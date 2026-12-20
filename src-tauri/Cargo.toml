@@ -1,0 +1,31 @@
+[package]
+name = "felt-and-forte"
+version = "0.3.0-beta.1"
+authors = ["Aaron Stovall"]
+repository = "https://github.com/gh0stinthemirr0r/felt-and-forte"
+edition = "2021"
+description = "Felt & Forte piano studio"
+publish = false
+
+[build-dependencies]
+tauri-build = "2.8"
+
+[dependencies]
+tauri = "2.13"
+tauri-plugin-single-instance = "2.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+sha2 = "0.10"
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_Media_Multimedia"] }
+crossbeam-channel = "0.5"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.dev]
+debug = 0

@@ -1,0 +1,14 @@
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.mp3 binary
+*.mp4 binary
+*.wav binary
+*.otf binary
+*.pdf binary
+*.zip binary
+# Preserve third-party notice bytes and Markdown hard line breaks.
+licenses/*.txt -text
+licenses/*.html -text
+docs/Course/*.md whitespace=-blank-at-eol
+docs/Direction/*.md whitespace=-blank-at-eol

@@ -1,0 +1,35 @@
+# Generated clients, native build files and local release output
+node_modules/
+dist/
+release/
+test-results/
+playwright-report/
+src-tauri/target/
+src-tauri/gen/
+*.log
+*.tsbuildinfo
+
+# Local design handoff. Only the plain-text course sources and referenced views
+# are part of the repository. The artwork used by the studio lives in public/.
+/planning/
+/docs/*
+!/docs/Course/
+!/docs/Direction/
+!/docs/Continuity.md
+!/docs/View-Index.csv
+
+# Local player data, configuration and machine-specific files
+*.sqlite*
+*.db
+*.recovery.json
+.env
+.env.*
+*.pfx
+*.pem
+*.key
+*.p12
+*.user
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,39 @@
+{
+  "name": "felt-and-forte",
+  "version": "0.3.0-beta.1",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "node node_modules/vite/bin/vite.js --host localhost --strictPort",
+    "check": "node node_modules/svelte-check/bin/svelte-check --tsconfig ./tsconfig.json",
+    "build": "node node_modules/vite/bin/vite.js build",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "overhead": "node tests/overhead.mjs",
+    "smoke": "node tests/smoke.mjs",
+    "desktop": "npm run build && cargo build --locked --manifest-path src-tauri/Cargo.toml",
+    "mixer": "node tests/mixer.mjs",
+    "beta": "node tests/beta.mjs",
+    "screenshots": "node scripts/screenshots.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "5.3.1",
+    "@fontsource/fraunces": "5.2.9",
+    "@lucide/svelte": "1.94.0",
+    "svelte": "5.61.1",
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "6.2.4",
+    "@types/three": "0.180.0",
+    "playwright": "1.66.0",
+    "svelte-check": "4.7.8",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  },
+  "author": "Aaron Stovall",
+  "description": "Offline piano practice studio for Windows with guided scores, MIDI and animated hand guides.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gh0stinthemirr0r/felt-and-forte.git"
+  }
+}

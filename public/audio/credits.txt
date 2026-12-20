@@ -1,0 +1,25 @@
+Salamander Grand Piano v3 by Alexander Holm
+Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+https://creativecommons.org/licenses/by/3.0/
+https://creativecommons.org/licenses/by/3.0/legalcode
+
+Original recordings
+https://archive.org/details/SalamanderGrandPianoV3
+https://github.com/sfzinstruments/SalamanderGrandPiano
+
+MP3 distribution by Jan Forst
+https://github.com/darosh/samples-piano-mp3
+
+Felt & Forte bundles 60 unmodified stereo MP3 files from velocity layers
+5 and 13 of the MP3 distribution, version 1.0.5. The filenames use MIDI
+numbers. Playback skips leading silence, adjusts level, transposes between
+samples, blends dynamics and shapes note releases. The metronome, fallback tone,
+hammer noise and lower-octave resonance are synthesized locally.
+
+Optional recital applause
+Sound Effects - Applause after a concert by Amada44, 17 April 2014
+https://commons.wikimedia.org/wiki/File:Sound_Effects_-_Applause_after_a_concert.ogg
+CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Two excerpts are mixed into a 5.95-second stereo WAV with fades.
