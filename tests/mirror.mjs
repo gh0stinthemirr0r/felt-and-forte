@@ -21,6 +21,19 @@ try {
   const board = page.locator(".keyslot:not(.detail) .overhead")
   const close = page.locator(".keyslot.detail .overhead")
   const key = (view, n) => view.locator('[data-midi="' + n + '"]')
+  // CSS can expose the new keys a frame before ResizeObserver updates the
+  // camera. Wait for each stage to use the width of the new keyboard.
+  const layoutReady = async () => {
+    await page.waitForFunction(() => {
+      const stages = [...document.querySelectorAll(".keyslot .overhead .stage")]
+      return stages.length > 0 && stages.every(stage => {
+        const span = parseFloat(getComputedStyle(stage).getPropertyValue("--span"))
+        const face = parseFloat(stage.style.getPropertyValue("--face"))
+        return face > 0 && Math.abs(face * span - stage.clientWidth) < 0.5
+      })
+    })
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  }
   const current = async note => {
     try {
       await page.getByRole("img", { name: new RegExp("Current, " + note + " ") }).waitFor()
@@ -149,11 +162,14 @@ try {
   assert.equal(await board.locator("[data-midi]").count(), 2)
   await range(21, 108)
   await page.waitForFunction(() => document.querySelector(".fallboard").offsetHeight > 0)
+  await layoutReady()
   const c = await key(board, 60).boundingBox()
-  assert.ok(c.height < c.width * 8, "Full-size keys must keep piano proportions in a tall window")
+  assert.ok(c.height < c.width * 8, "Full-size keys must keep piano proportions in a tall window: " + JSON.stringify(c))
   await click("Exposed hammers")
   await click("Magnify passage")
+  await close.locator('canvas[data-rendered="true"]').waitFor()
   const strike = async (note, view) => {
+    await layoutReady()
     const box = await key(view, note).boundingBox()
     await page.mouse.move(box.x + box.width / 2, box.y + box.height * .86)
     await page.mouse.down()
