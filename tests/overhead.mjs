@@ -51,7 +51,7 @@ try {
   })
 
   const page = await context.newPage()
-  page.setDefaultTimeout(10_000)
+  page.setDefaultTimeout(20_000)
   page.setDefaultNavigationTimeout(60_000)
   page.on("pageerror", error => errors.push(error.stack || error.message))
 
@@ -98,7 +98,7 @@ try {
           && matches(active.map(button => button.dataset.midi).join(","))
           && rail && matches(rail.dataset.lit)
           && (!checkContacts || matches(board.dataset.contacts))
-      }, { expected, checkContacts }, { timeout: 5_000 })
+      }, { expected, checkContacts })
     } catch (cause) {
       const actual = await page.evaluate(() => {
         const board = document.querySelector(".overhead")
@@ -171,8 +171,16 @@ try {
   await expectNotes("Audition released", [])
   await noise.fill("0.24")
   await resonance.fill("0.2")
+  // The 1.5 s audition can end before a software-rendered frame is delivered.
+  // Advance its timer explicitly so the press and release are both checked.
+  const now = Date.now()
+  await page.clock.install({ time: new Date(now) })
+  await page.clock.pauseAt(new Date(now + 2000))
   await click("Test C")
   await expectNotes("Test C strikes the corresponding hammer", [60], false)
+  await page.clock.fastForward(1501)
+  await expectNotes("Test C releases automatically", [], false)
+  await page.clock.resume()
   await click("Close")
   await checkBoard()
   await expectNotes("Rest", [])
