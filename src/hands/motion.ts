@@ -1,135 +1,186 @@
-import { keyAt } from './keyboard.ts'
-import { padRadius, surfaceY } from './action.ts'
-import type { Pose, Tip } from './pose.ts'
+import { keyGeometry, MM, worldX } from './action.ts'
+import type { Contact, HandBounds } from './assignment.ts'
+import { handSplit } from './keyboard.ts'
+import { depression, home, limit, type Strike } from './openpiano/action.ts'
+import { Performer, type PoseSnapshot, type Flight } from './openpiano/performer.ts'
 
-const unit=(t:number)=>Math.max(0,Math.min(1,t))
-const blend=(a:number,b:number,t:number)=>a+(b-a)*t
-const ease=(t:number)=>{const u=unit(t);return u*u*(3-2*u)}
-const arc=(t:number)=>Math.sin(Math.PI*unit(t))**2
-const clone=(hand:Pose)=>({...hand,digits:hand.digits.map(t=>({...t}))})
-
-type Stroke={
-  note:number
-  id:number
-  start:number
-  duration:number
-  z:number
-  roll:number
-  clearance:number
+export interface HandFrame {
+  contacts: Contact[]
+  attacks: ReadonlyMap<number, number>
+  velocities: ReadonlyMap<number, number>
+  bounds: HandBounds
+  cue?: Contact
+  still: boolean
+  at: number
+  session: {motion?: LiveMotion}
 }
-type Release={start:number,tip:Tip}
-const returnTime=53
-const settle=188
 
-// Targets arrive on input events. Evaluate the motion at display time so
-// quick chords, a slow frame and a repeated pitch don't reset held keys.
-export class HandMotion {
-  private from:Pose
-  private goal:Pose
-  private start=-Infinity
-  private impulse=-Infinity
-  private force=0
-  private returning=false
-  private strokes:(Stroke|undefined)[]=[]
-  private lifts:(Release|undefined)[]=[]
-  private readonly current:Pose
-  readonly travel=new Map<number,number>()
-  constructor(hand:Pose){
-    this.from=clone(hand)
-    this.current=clone(hand)
-    this.goal=hand
+// All times in the solver are seconds relative to the most recent input.
+// Freeze a settled grip until the next real input, even if a key is held
+// for minutes. Never ask the audio path to wait for a speculative note.
+const settled = .32
+const rebound = .042
+const hands = ['left','right'] as const
+function flight(duration = 0): Flight { return {duration, elapsed:0} }
+const handOf = (c: Contact) => c.left ? 'left' : 'right'
+function strike(c: Contact, velocity: number, down: number, time: number): Strike {
+  const {x, dark} = keyGeometry(c.note)
+  return {
+    pitch:c.note, hand:handOf(c), finger:c.finger, velocity, x, dark,
+    down, time, release:1, leave:1, up:1, touchZ:0, center:0,
   }
-  target(hand:Pose,time:number,velocity:number,ids?:ReadonlyMap<number,number>,still=false){
-    const old=this.goal
-    const power=unit(velocity/127)
-    const now=this.sample(time)
-    let hit=false,changed=old.x!==hand.x||old.y!==hand.y||old.z!==hand.z
-    for(let i=0;i<5;i++){
-      const aim=hand.digits[i],before=old.digits[i],tip=now.digits[i]
-      const id=ids?.get(aim.note)??0
-      const stroke=this.strokes[i]
-      changed ||= before.x!==aim.x||before.y!==aim.y||before.z!==aim.z||before.note!==aim.note
-      if(aim.note){
-        this.lifts[i]=undefined
-        if(stroke?.note===aim.note&&stroke.id===id&&!still)continue
-        const black=keyAt(aim.note).black
-        // Land on the correct key from the first frame. Roll the pad
-        // under as the first two joints flex, without crossing a key edge.
-        const roll=i===0?(black?.12:.23):-(black?.15:.28)
-        const clearance=Math.max(0,tip.y-padRadius[i]-surfaceY(black,aim.z+roll,0))
-        this.strokes[i]={note:aim.note,id,start:still?-Infinity:time,duration:77-41*power,
-          z:aim.z,roll,clearance:Math.min(.38,clearance)}
-        hit=true
-      }else{
-        if(stroke)this.lifts[i]=hand.digits.some(d=>d.note===stroke.note)?undefined:{start:time,tip:{...tip}}
-        this.strokes[i]=undefined
-        if(still||Math.abs(hand.x-now.x)>1.5)this.lifts[i]=undefined
+}
+
+function idle(bounds: HandBounds, previous?: Performer): [number,number] {
+  const split = handSplit(bounds)
+  const low = worldX(bounds.start + 2.5), high = worldX(bounds.start + bounds.width - 2.5)
+  let left = limit(previous ? -previous.left.origin.x : worldX(split - 4.5), low, high)
+  let right = limit(previous ? previous.right.origin.x : worldX(split + 3), low, high)
+  const gap = Math.min(6.5*MM, high-low)
+  if (right-left < gap) {
+    left = limit((left+right-gap)/2, low, high-gap)
+    right = left+gap
+  }
+  return [left,right]
+}
+
+export class LiveMotion {
+  private frame?: HandFrame
+  private player!: Performer
+  private previous?: PoseSnapshot
+  private transition = {left:flight(), right:flight()}
+  private strikes = new Map<number,Strike>()
+  private lastAttack = new Map<Strike['hand'],{at:number, note:Strike}>()
+  private releases = new Map<number,{at:number, depth:number}>()
+  private lastSample = -1
+  readonly travel = new Map<number,number>()
+  time = 0
+  moving = false
+
+  private change(frame: HandFrame) {
+    const old = this.frame
+    const animate = old && !frame.still
+    // A MIDI packet can fall between two display refreshes. Carry the pose
+    // at the time of the packet, including any key still on its way down.
+    if (animate && this.moving && frame.at > old.at + this.time * 1000)
+      this.sample(old,frame.at)
+    const start = idle(frame.bounds,this.player)
+    this.previous = animate ? this.player.snapshot() : undefined
+    const current = new Map<number,Strike>()
+    const retained = new Map<Strike,Strike>()
+    const events: Strike[] = []
+    const previousFlight = this.transition
+    this.transition = {left:flight(), right:flight()}
+    const elapsed = old ? Math.max(this.time,(frame.at - old.at)/1000) : 0
+    for (const c of frame.contacts) {
+      const prior = this.strikes.get(c.note)
+      const held = prior && old?.attacks.get(c.note) === frame.attacks.get(c.note)
+      const velocity = limit((frame.velocities.get(c.note) ?? 85)/127)
+      const duration = .060 - .034 * velocity
+      // A restrike on the same pitch needs a moment to clear the key.
+      const down = held ? Math.max(-.4,prior.down-elapsed) : prior ? .015 : 0
+      const bottom = held ? Math.max(-.32,prior.time-elapsed) : down+duration
+      const n = strike(c,velocity,down,bottom)
+      if (held && prior.hand === n.hand && prior.finger === n.finger) {
+        n.run = prior.run
+        retained.set(n,prior)
+      }
+      else {
+        const before = this.previous?.[n.hand]
+        const target = n.x * (c.left ? -1 : 1) - home[c.finger-1]
+        const distance = before ? Math.abs(before.origin.x-target) : 0
+        // A bass jump must not slow down a treble strike (or vice versa).
+        const landing = duration + Math.min(.055, distance*.00024)
+        const move = this.transition[n.hand]
+        move.duration = Math.max(move.duration, landing)
+      }
+      current.set(c.note,n)
+      events.push(n)
+    }
+
+    for (const hand of hands) {
+      if (this.transition[hand].duration) {
+        const group = events.filter(n=>n.hand===hand)
+        const fresh = group.filter(n=>!retained.has(n))
+        const last = this.lastAttack.get(hand)
+        this.lastAttack.delete(hand)
+        if (fresh.length===1 && !frame.still) {
+          const n = fresh[0]
+          if (last && frame.at-last.at>=30 && frame.at-last.at<=260 &&
+              group.every(k=>k===n || k.pitch===last.note.pitch)) {
+            const step = (n.pitch-last.note.pitch)*(hand==='left' ? -1 : 1)
+            if (step && Math.abs(step)<=2) {
+              n.run={direction:Math.sign(step),crossing:step*(n.finger-last.note.finger)<0}
+            }
+          }
+          if (group.length===1 || n.run) this.lastAttack.set(hand,{at:frame.at,note:n})
+        }
+        continue
+      }
+      const prior = previousFlight[hand]
+      // The other hand playing or a legato note lifting must not restart
+      // a strike mid-flight. Preserve the remaining time AND approach speed.
+      const age = prior.elapsed + elapsed
+      this.transition[hand] = age < prior.duration && events.some(n=>n.hand===hand)
+        ? {duration:prior.duration,elapsed:age} : flight(.085)
+    }
+    for (const [pitch,release] of this.releases)
+      if (current.has(pitch) || frame.at-release.at>=1000*rebound) this.releases.delete(pitch)
+    for (const [pitch,prior] of this.strikes) {
+      if (current.has(pitch)) continue
+      this.releases.set(pitch,{at:frame.at, depth:this.travel.get(pitch) ?? 1})
+      // A held grip follows the key up. In a run the releasing finger
+      // leaves earlier, letting the palm pass over the thumb.
+      if (!frame.still && !(frame.cue && handOf(frame.cue)===prior.hand) &&
+          !events.some(n=>n.hand===prior.hand && !retained.has(n))) {
+        const leaving = events.some(n=>n.hand===prior.hand && n.run?.crossing)
+        const released = {...prior, down:-.4, time:-.3, release:0, leave:leaving ? .018 : rebound, up:rebound}
+        events.push(released)
+        retained.set(released,prior)
       }
     }
-    if(!changed&&!hit&&!still)return
-    if(hit){
-      this.impulse=time
-      this.force=power
+    const cue = frame.cue
+    if (cue && !events.some(n=>n.hand===handOf(cue)) && !current.has(cue.note)) {
+      // Hover over the written finger's next key. It cannot enter key travel.
+      events.push(strike(cue,.5,settled+.04,settled+.08))
     }
-    this.from=clone(now)
-    this.returning=!hand.digits.some(d=>d.note)&&old.digits.some(d=>d.note!==0)
-    this.goal=hand
-    this.start=time
-    if(still){
-      this.start=this.impulse=-Infinity
-      this.from=clone(hand)
+    const player = new Performer(events.sort((a,b)=>a.time-b.time),start)
+    // A change of grip must not make a continuing finger slide along the key.
+    for (const [n,anchor] of retained) {
+      // MIDI packets for a single chord often arrive a few ms apart.
+      // A finger still in flight must finish its arc, not snap to the key.
+      const move = previousFlight[n.hand]
+      n.anchored = (anchor.anchored || move.elapsed+elapsed>=move.duration) &&
+        (this.travel.get(n.pitch) ?? 0) >= .999
+      if(n.anchored){
+        n.x = anchor.x
+        n.touchZ = anchor.touchZ
+      }
     }
+    this.strikes = current
+    this.player = player
+    this.frame = frame
+    this.lastSample = -1
   }
-  sample(time:number):Pose {
-    const hand=this.current,goal=this.goal,from=this.from
-    const elapsed=time-this.start
-    const follow=this.returning?ease((elapsed-returnTime)/(settle-returnTime)):1-(1-unit(elapsed/145))**3
-    // Move promptly across the keyboard without stranding a live pad
-    // behind the wrist. Small rotations settle after the key bottoms.
-    const move=(a:number,b:number,limit:number)=>this.returning?blend(a,b,follow):b+Math.max(-limit,Math.min(limit,a-b))*(1-follow)
-    const nod=arc((time-this.impulse)/155)*this.force
-    hand.x=move(from.x,goal.x,.38)
-    hand.y=blend(from.y,goal.y,follow)-.105*nod
-    hand.z=move(from.z,goal.z,.65)-.055*nod
+
+  // Both the full board and magnifier sample one shared performer on the
+  // same animation clock. Repainting a resized canvas cannot retrigger a note.
+  sample(frame: HandFrame, now: number) {
+    if (this.frame !== frame) this.change(frame)
+    const t = frame.still || !this.previous ? settled : limit((now-frame.at)/1000,0,settled)
+    if (t === this.lastSample) return this.player
+    this.time = this.lastSample = t
+    this.moving = t < settled
+    this.player.at(t)
+    if (this.previous) this.player.blendFrom(this.previous,this.transition,t)
     this.travel.clear()
-    for(let i=0;i<5;i++){
-      const tip=hand.digits[i],aim=goal.digits[i],start=from.digits[i]
-      const stroke=this.strokes[i],lift=this.lifts[i]
-      tip.note=aim.note
-      if(stroke){
-        const black=keyAt(stroke.note).black
-        const t=unit((time-stroke.start)/stroke.duration)
-        const q=ease(t)
-        const touch=stroke.clearance*.74
-        const depth=ease((t-touch)/(1-touch))
-        tip.pressure=1-(1-depth)**2
-        tip.x=aim.x
-        tip.z=stroke.z+stroke.roll*(1-q)
-        tip.y=surfaceY(black,tip.z,tip.pressure)+padRadius[i]+(touch?stroke.clearance*(1-ease(t/touch)):0)
-        this.travel.set(stroke.note,tip.pressure)
-      }else if(lift&&time-lift.start<returnTime){
-        // The spring first brings the key and finger up together.
-        const t=ease((time-lift.start)/returnTime)
-        tip.pressure=lift.tip.pressure*(1-t)
-        tip.x=lift.tip.x
-        tip.z=lift.tip.z
-        tip.y=blend(lift.tip.y,surfaceY(keyAt(lift.tip.note).black,tip.z,0)+padRadius[i],t)
-        this.travel.set(lift.tip.note,tip.pressure)
-      }else{
-        // Lift clear, then return to a relaxed arch. Non-playing fingers
-        // give slightly to the downstroke of the neighbouring knuckles.
-        const releasing=lift&&lift.start+returnTime>=this.start
-        const t=releasing?(time-lift.start-returnTime)/(settle-returnTime):elapsed/settle
-        const q=ease(t)
-        const base=releasing?lift.tip:start
-        const height=releasing?surfaceY(keyAt(base.note).black,base.z,0)+padRadius[i]:base.y
-        const arcHeight=releasing?(i===0?.26:.4):.075
-        tip.pressure=0
-        tip.x=releasing?blend(base.x,aim.x,q):hand.x+blend(base.x-from.x,aim.x-goal.x,q)
-        tip.z=releasing?blend(base.z,aim.z,q)-.12*arc(t):hand.z+blend(base.z-from.z,aim.z-goal.z,q)
-        tip.y=blend(height,aim.y,q)+arcHeight*arc(t)+.08*nod
+    for (const [pitch,n] of this.strikes) this.travel.set(pitch,depression(n,t))
+    if (t < rebound) {
+      for (const [pitch,{at,depth}] of this.releases) {
+        const age = t+(frame.at-at)/1000
+        if (age<rebound) this.travel.set(pitch,depth*(.5 + .5*Math.cos(Math.PI*age/rebound)))
       }
     }
-    return hand
+    return this.player
   }
 }

@@ -6,6 +6,7 @@ import {
   sorted, validStudio, type Attempt,
 } from "../src/model.ts"
 import { Transport, type Display } from "../src/transport.ts"
+import { adaptLesson } from "../src/practiceRange.ts"
 
 // The transport owns all scheduling. This clock just delivers its callbacks
 // in deadline order, breaking ties like timers registered in the same turn.
@@ -57,6 +58,38 @@ function play(attempt: Attempt) {
   }, clock)
   return { transport, to: clock.to, frames, sounds, ticks, checkpoints, completions }
 }
+
+test("adapted demos, rests and grading distinguish the lowest MIDI key from silence", () => {
+  const attempt = makeAttempt(lesson("15"), "course", true)
+  attempt.bpm = 60
+  const { transport, sounds, to } = play(attempt)
+  transport.setScore(adaptLesson(attempt.lesson, {low:0, high:8}).lesson)
+  transport.run("demo")
+  to(50)
+  transport.pause()
+  assert.deepEqual(sounds, [[0, 0, true], [50, 0, false]])
+  transport.run("demo")
+  to(9000)
+  assert.deepEqual(sounds.slice(2).map(([, midi, on]) => [midi, on]), [
+    [0, true], [0, false], [4, true], [4, false], [7, true], [7, false],
+  ])
+  assert.equal(attempt.cursor, 0)
+  transport.press(60)
+  assert.equal(attempt.slips, 1)
+  transport.press(0)
+  transport.release(0)
+  assert.equal(attempt.cursor, 1)
+  transport.press(0)
+  transport.release(0)
+  assert.equal(attempt.hits, 1)
+  assert.equal(attempt.cursor, 1)
+  to(10000)
+  assert.equal(attempt.cursor, 2)
+  transport.press(4)
+  transport.release(4)
+  assert.equal(attempt.hits, 2)
+  assert.equal(attempt.lesson.bars[0][0].midi, 60)
+})
 
 test("the salon, its retry and the gala leave Mira's separate guided bookmark untouched", () => {
   const mira = player("Mira")

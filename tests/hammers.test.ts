@@ -2,12 +2,11 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { layout } from "../src/hammers/render.ts"
 import { HammerBank, hammerPose } from "../src/hammers/strike.ts"
-import { keys, windows } from "../src/hands/keyboard.ts"
+import { keyboardView } from "../src/hands/keyboard.ts"
 
 test("each visible white or black key has one aligned hammer in every range", () => {
-  for (const [lo, hi, start, width] of [[21, 108, windows.full.start, windows.full.width],
-    [36, 84, windows.studio.start, windows.studio.width], [31, 91, 6, 36]]) {
-    const visible = keys.filter(k => lo <= k.note && k.note <= hi)
+  for (const [lo, hi] of [[21, 108], [36, 84], [31, 91], [1, 25], [12, 108], [0, 127]]) {
+    const {visible,start,width} = keyboardView({low:lo,high:hi})
     for (const pixels of [737, 1253, 2520]) {
       const lanes = layout(visible, start, width, pixels)
       assert.equal(lanes.length, hi - lo + 1)

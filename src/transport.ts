@@ -1,4 +1,6 @@
 import {events,type Attempt} from './model.ts'
+import type { Lesson } from './course.ts'
+import { writtenPitch } from './practiceRange.ts'
 type Endpoint = {clock:()=>number, later:(cb:()=>void,ms:number)=>number, cancel:(id:number)=>void}
 const browserTime:Endpoint = {clock:()=>performance.now(),later:(fn,t)=>window.setTimeout(fn,t),cancel:id=>window.clearTimeout(id)}
 export type Mode='waiting'|'demo'|'pulse'|'recital'|'paused'|'finished'
@@ -25,7 +27,7 @@ export class Transport {
   d:Display
   private timers:number[]=[]
   private started=0
-  private preview=0
+  private preview?:number
   private struck=false
   private releasedAt=0
   private epoch=0
@@ -33,6 +35,11 @@ export class Transport {
     this.a=a;this.io=io;this.time=time;this.notes=events(a.lesson)
     this.d={index:a.cursor,mode:a.source==='gala'?'paused':'waiting',beat:0,count:0,missed:false}
     this.render()
+  }
+  // Adaptation changes sounding pitches only. Keep the attempt, cursor,
+  // rhythm and stored edition intact when changing keyboards.
+  setScore(lesson:Lesson) {
+    this.notes=events(lesson)
   }
   private render(){this.io.render({...this.d})}
   private get unit(){return 60000/this.a.bpm}
@@ -47,8 +54,8 @@ export class Transport {
   private reset(){
     this.epoch++
     this.timers.forEach(id=>this.time.cancel(id));this.timers=[]
-    if(this.preview)this.io.sound(this.preview,false)
-    this.preview=0;this.d.count=0;this.d.beat=0;this.d.missed=false
+    if(this.preview!==undefined)this.io.sound(this.preview,false)
+    this.preview=undefined;this.d.count=0;this.d.beat=0;this.d.missed=false
     this.struck=false
   }
   leave(){
@@ -78,7 +85,7 @@ export class Transport {
     if(this.d.count || this.d.mode==='demo' || this.d.mode==='finished' || this.d.mode==='paused')return
     const expected=this.notes[this.d.index]
     if(!expected)return
-    if(n!==expected.midi){
+    if(!writtenPitch(expected)||n!==expected.midi){
       this.a.slips++
       this.d.missed=true;this.render()
       return
@@ -107,11 +114,11 @@ export class Transport {
     this.d.index=this.a.cursor=next
     this.render();this.io.save()
     const event=this.notes[next]
-    if(!event.midi)this.schedule(event.beats*this.unit,()=>this.nextWaiting())
+    if(!writtenPitch(event))this.schedule(event.beats*this.unit,()=>this.nextWaiting())
   }
   resumeRest(){
     const event=this.notes[this.a.cursor]
-    if(event && !event.midi && this.d.mode==='waiting')this.schedule(event.beats*this.unit,()=>this.nextWaiting())
+    if(event && !writtenPitch(event) && this.d.mode==='waiting')this.schedule(event.beats*this.unit,()=>this.nextWaiting())
   }
   run(mode:'demo'|'pulse'|'recital',count=true){
     this.reset()
@@ -132,23 +139,25 @@ export class Transport {
         this.struck=false;this.releasedAt=0
         this.d.index=i;this.d.count=0;this.d.beat=1;this.d.missed=false
         if(mode==='demo'){
-          this.preview=note.midi
-          if(note.midi)this.io.sound(note.midi,true)
+          if(writtenPitch(note)){
+            this.preview=note.midi
+            this.io.sound(note.midi,true)
+          }
         }else{
           a.cursor=i
           this.io.save()
         }
         this.render()
       })
-      if(mode==='demo'&&note.midi)at(last-Math.min(.07,note.beats*.08),()=>{
-        this.io.sound(note.midi,false);this.preview=0
+      if(mode==='demo'&&writtenPitch(note))at(last-Math.min(.07,note.beats*.08),()=>{
+        this.io.sound(note.midi,false);this.preview=undefined
       })
       for(let b=1;b<note.beats;b++)at(offset+b,()=>{this.d.beat=b+1;this.render()})
     }
     for(let b=Math.ceil(begin);b<begin+last-lead;b++)at(b-begin+lead,()=>this.io.tick(b%meter===0,false))
     at(last,()=>{
       if(mode==='demo'){this.pause();this.resumeRest();return}
-      if(!this.struck && this.notes[this.d.index]?.midi) {
+      if(!this.struck && writtenPitch(this.notes[this.d.index])) {
         this.pause()
         this.d.missed=true
         this.render()

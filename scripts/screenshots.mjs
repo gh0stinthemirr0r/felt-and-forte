@@ -62,7 +62,7 @@ try {
     }
   }
   async function readyHands(scope = "main") {
-    const ready = page.locator(scope + ' .overhead canvas[data-rendered="true"]')
+    const ready = page.locator(scope + ' .overhead .stage canvas[data-rendered="true"][data-engine="openpiano"]')
     for (let i = 0; i < 120; i++) {
       await wait(32)
       if (await ready.count()) return
@@ -154,7 +154,9 @@ try {
   await shot("02-home-white")
   await click("Studio settings")
   await click(/Black marble/)
+  await field("Show computer keyboard letters on piano keys").uncheck()
   await shot("13-settings")
+  await field("Show computer keyboard letters on piano keys").check()
   await click("Close")
   await shot("03-home-black")
 
@@ -162,12 +164,30 @@ try {
   await click("Hand guide")
   await click("Amara")
   await click("Done")
-  await click("Hide shortcuts")
   await click("Sound and MIDI")
   await click("Simulated keyboard")
   await page.getByText("Connected to Simulated keyboard", { exact: true }).waitFor()
+  await field("Piano sound").selectOption("concert")
   await shot("12-sound-midi")
+  await field("Piano sound").selectOption("felt")
   await click("Close")
+  await readyHands()
+  const triad = [60, 64, 67]
+  await chord(triad)
+  await shot("37-shortcuts-visible")
+  await click("Hide shortcuts")
+  assert.equal(await page.locator(".keyslot [data-midi] > span").count(), 0)
+  assert.equal(await page.locator('.keyslot [aria-pressed="true"]').count(), triad.length)
+  await shot("38-shortcuts-hidden")
+  await up(triad)
+  await click("Sound and MIDI")
+  await field("Piano sound").selectOption("house")
+  await click("Close")
+  await click("Meet your piano")
+  await midi([144, 31, 81], [128, 31, 0], [144, 91, 74], [128, 91, 0])
+  await page.getByText("61 keys · G1–G6", { exact: true }).waitFor()
+  await shot("35-play-the-ends")
+  await click("Cancel")
   await click("Exposed hammers")
   await readyHands()
   await wait(300)
@@ -297,7 +317,7 @@ try {
   await click("How to play & credits")
   await page.getByText(/Created by Aaron Stovall/).waitFor()
   await shot("31-credits")
-  assert.equal(captured.size, 31)
+  assert.equal(captured.size, 34)
   assert.deepEqual(errors, [])
   console.log("Captured", captured.size, "screenshots in", directory)
 } finally {

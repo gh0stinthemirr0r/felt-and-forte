@@ -1,24 +1,33 @@
 <script lang="ts">
-import {onMount,tick} from 'svelte'
-import {Piano,Music2,Music4,BookOpen,ChevronRight,ChevronLeft,ArrowRight,ArrowLeft,Play,Pause,Square,
+import {onMount,tick,untrack} from 'svelte'
+import {Piano,Maximize2,Minimize2,ZoomIn,ZoomOut,ChevronsUpDown,Music2,Music4,BookOpen,ChevronRight,ChevronLeft,ArrowRight,ArrowLeft,Play,Pause,Square,
   Settings2,SlidersHorizontal,Volume2,VolumeX,Headphones,RotateCcw,Check,Plus,X,Search,Star,History,
   Hand,Hammer,Sun,Moon,Repeat2,Eye,EyeOff,Metronome,Info,Library,Keyboard as KeyboardIcon,Drama,UsersRound,Minus} from '@lucide/svelte'
 import Score from './Score.svelte'
 import Keys from './Keys.svelte'
 import Overhead from './Overhead.svelte'
+import MeetPiano from './MeetPiano.svelte'
+import type {HandFrame} from './hands/motion.ts'
+import {remember,remembered,rangeName,noteName,isMidiNote,type Range} from './instruments.ts'
+import {adaptLesson,feedbackText,writtenPitch} from './practiceRange.ts'
+import {fullGrand,virtualRange,passageRange,contains} from './keyboardView.ts'
 import {catalog,lessons,stages,studios,type Lesson} from './course.ts'
 import {pitch,player,initial,toneDefaults,makeAttempt,finish,bookmark,sorted,barOf,origin,stamp,describe,dayKey,events,type Player,type Attempt,type Guide,type Route} from './model.ts'
 import {piano,applause} from './audio.ts'
+import {defaultPiano,isPianoId,pianos} from './pianos.ts'
+import {preparePiano} from './recordings.ts'
+import {midiSession} from './midi.ts'
 import {shortcuts} from './keys.ts'
 import {Transport,type Display} from './transport.ts'
-import {loadStudio,save,ports,connect,desktop,watchStudio} from './bridge.ts'
+import {loadStudio,save,desktop,watchStudio,pianoFullscreen} from './bridge.ts'
+import openPianoLicense from '../licenses/OpenPiano.txt?raw'
 
 type Page='entry'|'home'|'course'|'library'|'history'|'visit'|'practice'|'recap'|'program'|'lobby'|'concert'|'applause'|'free'
-type Dialog='settings'|'sound'|'profile'|'guide'|'help'|'plan'|'task'|'quit'|'tips'|'comparison'|null
+type Dialog='instrument'|'settings'|'sound'|'profile'|'guide'|'help'|'plan'|'task'|'quit'|'tips'|'comparison'|null
 let studio=$state(initial())
 let credits=$state('')
 let ready=$state(false),failed=$state(false),saveState=$state(''),guest=$state(false)
-let guestPrefs:Pick<typeof studio,'dark'|'volume'|'still'|'hammerNoise'|'sustainResonance'>|undefined
+let guestPrefs:Pick<typeof studio,'dark'|'volume'|'still'|'instruments'|'hammerNoise'|'sustainResonance'|'piano'|'midiInput'|'autoConnect'>|undefined
 let profile=$state<Player>(player('Guest'))
 let page=$state<Page>('entry'),modal=$state<Dialog>(null)
 let today=$state(Date.now())
@@ -34,21 +43,51 @@ let isPlaying=$derived(page==='practice'||page==='concert')
 let inHall=$derived(['program','lobby','concert','applause'].includes(page))
 let visit=$state<Attempt>(makeAttempt(lessons[1],'studio',true))
 let lesson=$derived(visit.lesson)
-let notes=$derived(events(lesson))
+let setup=$state<ReturnType<typeof MeetPiano>>()
+let virtualTake=$state(false)
+let portNames=$state<string[]>([]),midiName=$state(''),midiMessage=$state(''),status=$state('')
+let configured=$derived(remembered(studio,midiName)??remembered(studio,''))
+let instrument=$derived(virtualTake?fullGrand:configured)
+let adaptation=$derived(adaptLesson(lesson,instrument,visit.start,visit.end))
+let unavailable=$derived(isPlaying&&adaptation.kind==='unavailable')
+let notes=$derived(events(isPlaying?adaptation.lesson:lesson))
+let handFrame=$state.raw<HandFrame>()
+let enlarged=$state(false),magnified=$state(false)
+let feedback=$state.raw(new Map<number,'right'|'wrong'>())
+let response=$state<{note:number,expected:number,index:number}|undefined>()
+let rangeWarning=$state(''),rangeTimer:number
+let scoreFraction=$state<number>()
+let deckHeight=$state(0)
+let resizing=$state<{y:number,initial:number}>()
+let paper=$state<HTMLDivElement>()
+let freeAnchor=$state<number>()
 let display=$state<Display>({mode:'waiting',index:0,count:0,beat:0,missed:false})
 let now=$derived(notes[display.index]??notes[0])
-let fingerCue=$derived(page==='practice'&&visit.hints&&!display.count&&now.midi?{note:now.midi,left:now.midi<60,finger:now.finger??0}:undefined)
-let fullPiano=$state(false),recitalHands=$state(false),attack=$state(85)
+let isRest=$derived(writtenPitch(now)===0)
+let targetNote=$derived(page==='practice'&&!unavailable&&visit.hints&&!display.count&&!isRest&&display.mode!=='demo'?now.midi:undefined)
+let fingerCue=$derived(page==='practice'&&!unavailable&&visit.hints&&!display.count&&!isRest?{note:now.midi,left:writtenPitch(now)<60,finger:now.finger??0}:undefined)
+let verdict=$derived(response?.index===display.index&&!display.count&&display.mode!=='demo'?response:undefined)
+let fullPiano=$state(false),recitalHands=$state(false)
 let ringing=$state<number[]>([]),lastAttack=$state<number[]>([])
 let fromBar=$state(1),toBar=$state(1),historyScroll=0
-let played=$state<number[]>([]),recentKey=$state(0),pedal=$state(false),previewing=$state(0)
+let played=$state<number[]>([]),recentKey=$state<number>(),pedal=$state(false),previewing=$state<number>()
 let attacks=$state.raw<ReadonlyMap<number,number>>(new Map())
 let velocities=$state.raw<ReadonlyMap<number,number>>(new Map())
+let held=$derived(previewing!==undefined?[...played,previewing]:played)
+let board=$derived(instrument??virtualRange(fullPiano,[...held,...ringing,...(targetNote==null?[]:[targetNote])]))
+let detail=$state<Range>({low:53,high:72})
+let showDetail=$derived(magnified&&board.high-board.low>21)
+$effect(()=>{
+  if(!showDetail)return
+  const passage=isPlaying?notes.filter(note=>note.bar===now.bar&&writtenPitch(note)).map(n=>n.midi):played
+  const anchor=isPlaying?(isRest?passage[0]:now.midi):freeAnchor
+  const next=passageRange(board,anchor??60,passage,untrack(()=>detail))
+  if(untrack(()=>detail)!==next)detail=next
+})
 let nextAttack=0
-let held=$derived(previewing?[...played,previewing]:played)
-let mute=$state(false),metro=$state(false),keyLabels=$state(true),scoreOnly=$state(false),audience=$state(true)
+let mute=$state(false),metro=$state(false),scoreOnly=$state(false),audience=$state(true)
 let recital=$state<Lesson>(lessons[1]),performanceBpm=$state(68)
-let portNames=$state<string[]>([]),midiName=$state(''),midiMessage=$state(''),status=$state('')
+let meetRequest=0, openingDevice=$state(false)
 let transport:Transport|undefined,sceneTimer:number
 let waitingForPedal=$state(false)
 let sources=new Map<string,number>()
@@ -56,9 +95,12 @@ let releases=new Set<string>()
 let guideChoices:{id:Guide,name:string}[]=[{id:'deep',name:'Amara'},{id:'guide',name:'Julian'},{id:'light',name:'Sofia'},{id:'none',name:'Keys only'}]
 let selectedGuide=$derived(guideChoices.find(g=>g.id===profile.guide)!)
 let hammers=$derived(profile.hammers===true)
+let keyLabels=$derived(profile.keyLabels??true)
 let noise=$derived(studio.hammerNoise??toneDefaults.hammerNoise)
 let resonance=$derived(studio.sustainResonance??toneDefaults.sustainResonance)
+let sound=$derived(pianos.find(p=>p.id===studio.piano)??pianos[0])
 let testTimer:number|undefined
+let soundRequest=0
 const categories=['Play along','Pinned pieces',...new Set(studios.map(s=>s.studio))]
 const viewTitle:Partial<Record<Page,string>>={home:'Home',course:'My Course',library:'On Demand',history:'Recent Lessons'}
 const match=(s:string,q:string)=>s.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())
@@ -73,7 +115,44 @@ let showPieces=$derived(category==='Play along'||category==='Pinned pieces'||!!q
 let studioList=$derived(studios.filter(s=>(query||category===s.studio)&&match(s.title+' '+s.studio+' '+s.task,query)))
 let stageLessons=$derived(catalog.filter(l=>l.stage===stage))
 let dlg:HTMLDialogElement
-let currentKeys=$derived(played.map(pitch).join(' · ')|| (recentKey?pitch(recentKey):''))
+let currentKeys=$derived(played.map(noteName).join(' · ')|| (recentKey!==undefined?noteName(recentKey):''))
+let splitHeight=$derived(Math.round(Math.min(Math.max(100,deckHeight*.5),Math.max(92,deckHeight*(scoreFraction??(profile.large ? .30 : showDetail ? .17 : .23))))))
+
+function resizeScore(height:number){
+  if(deckHeight>0)scoreFraction=Math.min(.50,Math.max(.11,Math.max(92,height)/deckHeight))
+}
+function dragScore(e:PointerEvent){
+  if(e.button!==0)return
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  resizing={y:e.clientY,initial:paper?.offsetHeight??splitHeight}
+}
+function keyScore(e:KeyboardEvent){
+  if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+    e.preventDefault()
+    resizeScore((paper?.offsetHeight??splitHeight)+(e.key==='ArrowDown'?12:-12))
+  }else if(e.key==='Home'||e.key==='Enter'){e.preventDefault();scoreFraction=undefined}
+}
+async function expand(value:boolean){
+  enlarged=value
+  try{await pianoFullscreen(value)}catch{
+    if(value)notify('Piano expanded to fit this window.')
+  }
+}
+function setKeyboard(range:Range){
+  remember(studio,midiName,range)
+  virtualTake=false
+  fullPiano=false
+  persist()
+  closeModal()
+  notify(rangeName(range)+(guest?' · Guest session':' · Saved'))
+}
+function switchToVirtual(){
+  silence()
+  virtualTake=true
+  transport?.setScore(lesson)
+  if(page==='concert')transport?.run('recital')
+  else transport?.resumeRest()
+}
 function notify(message:string){notice=message;clearTimeout(noticeTimer);noticeTimer=window.setTimeout(()=>notice='',4000)}
 function persist(){
   if(failed||!ready||guest)return
@@ -86,7 +165,22 @@ function mark(){
   persist()
 }
 function adjustSound(){piano.volume(mute?0:studio.volume)}
-function adjustTone(){piano.tone(noise,resonance)}
+function adjustTone(){piano.voice(studio.piano??defaultPiano);piano.tone(noise,resonance)}
+function choosePiano(id:string){
+  if(!isPianoId(id))return
+  stopTest()
+  studio.piano=id
+  piano.voice(id)
+  refreshSound(id)
+  persist()
+}
+function refreshSound(id:typeof sound.id){
+  status=piano.status()
+  const request=++soundRequest
+  void preparePiano(id)?.then(()=>{
+    if(request===soundRequest)status=piano.status()
+  })
+}
 function setTone(key:keyof typeof toneDefaults,level:number){
   if(!Number.isFinite(level))return
   studio[key]=Math.max(0,Math.min(1,level))
@@ -96,15 +190,19 @@ function setTone(key:keyof typeof toneDefaults,level:number){
 const toneLabel=(level:number)=>level===0?'Off':Math.round(level*100)+'%'
 function unlock(){void piano.unlock().then(()=>{if(piano.status()==='Audio unavailable')notify('Sound is unavailable. Check the output device.')})}
 function stopTest(){
+  soundRequest++
   if(testTimer===undefined)return
   clearTimeout(testTimer)
   testTimer=undefined
   release('sound-test')
   status=piano.status()
 }
-function testC(){
+async function testC(){
   stopTest()
+  const request=soundRequest
   unlock()
+  await preparePiano(sound.id)
+  if(request!==soundRequest || modal!=='sound')return
   press(60,'sound-test',85)
   status='Playing middle C'
   testTimer=window.setTimeout(stopTest,1500)
@@ -112,7 +210,6 @@ function testC(){
 // A release and restrike may both arrive before the next animation frame.
 // Keep a stable identifier for every sounding key until its final release.
 function strike(n:number,v:number){
-  attack=v
   attacks=new Map(attacks).set(n,++nextAttack)
   velocities=new Map(velocities).set(n,v)
   piano.on(n,v)
@@ -127,14 +224,29 @@ function liftPitch(n:number){
   piano.off(n)
 }
 function press(n:number,k:string,v=85){
-  if(!Number.isInteger(n)||n<21||n>108)return
+  if(!isMidiNote(n))return
+  if(page!=='entry'&&instrument&&!contains(instrument,n)&&k!=='sound-test'){
+    rangeWarning=noteName(n)+' is outside '+rangeName(instrument)+'. Check the octave setting.'
+    clearTimeout(rangeTimer)
+    rangeTimer=window.setTimeout(()=>rangeWarning='',3700)
+    return
+  }
+  rangeWarning=''
+  if(!instrument&&!contains({low:36,high:96},n))fullPiano=true
   if(sources.has(k))release(k)
   ringing=ringing.filter(p=>p!==n)
   sources.set(k,n)
   played=[...new Set(sources.values())]
   recentKey=n;lastAttack=played.slice()
   strike(n,v)
-  if(isPlaying&&!modal)transport?.press(n)
+  if(page==='free')freeAnchor=n
+  if(isPlaying&&!modal&&!unavailable){
+    if(page==='practice'&&!display.count&&!isRest&&(display.mode==='waiting'||display.mode==='pulse')){
+      response={note:n,expected:now.midi,index:display.index}
+      feedback=new Map(feedback).set(n,n===now.midi?'right':'wrong')
+    }
+    transport?.press(n)
+  }
 }
 function release(k:string){
   const n=sources.get(k)
@@ -142,8 +254,12 @@ function release(k:string){
   sources.delete(k);played=[...new Set(sources.values())]
   if(!played.includes(n)){
     if(pedal&&!ringing.includes(n))ringing=[...ringing,n]
+    if(feedback.has(n)){const next=new Map(feedback);next.delete(n);feedback=next}
     if(previewing!==n)liftPitch(n)
-    if(isPlaying&&!modal)transport?.release(n)
+    if(isPlaying&&!modal&&!unavailable){
+      if(display.mode==='waiting'&&response?.expected===n)response=undefined
+      transport?.release(n)
+    }
   }
 }
 function sustain(k:string,down:boolean){
@@ -158,12 +274,14 @@ function silence(letRing=false){
   if(letRing)for(const n of played)piano.off(n)
   sources.clear();releases.clear();pedal=false;piano.pedal(false)
   if(!letRing)piano.stop()
-  played=[];recentKey=0;previewing=0;ringing=[];lastAttack=[]
+  played=[];recentKey=undefined;previewing=undefined;ringing=[];lastAttack=[]
+  response=undefined;feedback=new Map();rangeWarning='';freeAnchor=undefined
   attacks=new Map();velocities=new Map()
 }
 function keyboard(e:KeyboardEvent){
   const audition=modal==='guide'||modal==='sound'
   if(e.altKey||e.metaKey||e.ctrlKey||(modal&&!audition)||e.repeat||!ready)return
+  if(e.key==='Escape'&&!modal&&enlarged){e.preventDefault();void expand(false);return}
   if(e.key==='Escape' && !modal && isPlaying){e.preventDefault();if(page==='concert')leaveStage();else go('home');return}
   if((!audition&&!['entry','practice','concert','free'].includes(page)) || (e.target as HTMLElement)?.matches('input:not([type=range]),select,textarea,[contenteditable]'))return
   const n=shortcuts[e.key.toLowerCase()]
@@ -177,12 +295,16 @@ function keyup(e:KeyboardEvent){
 function pauseOnLoss(){
   if(isPlaying&&transport&&display.mode!=='finished'){
     transport.pause()
-    if(page==='practice'&&!modal)transport.resumeRest()
+    if(page==='practice'&&!modal&&!unavailable)transport.resumeRest()
   }
   silence()
   if(waitingForPedal)resolveEnding()
 }
 function midi([s,n,v]:number[]){
+  if(modal==='instrument'){
+    if((s&240)===144&&v>0&&isMidiNote(n))setup?.receive(n)
+    return
+  }
   const channel='m'+(s&15),k=channel+':'+n
   switch(s&240){
     case 144: if(v>0){if(modal==='guide'||modal==='sound'||(!modal&&(isPlaying||page==='free'||page==='home')))press(n,k,v);break}
@@ -190,47 +312,91 @@ function midi([s,n,v]:number[]){
     case 176: if(n===64)sustain(channel,v>63); if(n===120||n===123)pauseOnLoss();break
   }
 }
-async function scan(){
+const midiInputs=midiSession({
+  studio:()=>studio,
+  prefer:name=>{studio.midiInput=name;persist()},
+  receive:midi,
+  change:({names,current,message})=>{
+    portNames=names
+    midiMessage=message
+    if(current===midiName)return
+    const previous=midiName
+    if(previous || isPlaying){
+      if(isPlaying && display.mode!=='finished')transport?.pause()
+      silence()
+      if(waitingForPedal)resolveEnding()
+    }
+    midiName=current
+    virtualTake=false
+    if(!modal && page!=='entry'){
+      syncScore()
+      notify(current?'Connected to '+current:previous+' disconnected.')
+    }
+  }
+})
+function scan(){
   midiMessage='Looking for instruments…'
-  try{portNames=await ports();midiMessage=portNames.length?'Choose a MIDI input.':'No MIDI inputs found. Connect a keyboard and scan again.'}
-  catch{midiMessage='MIDI unavailable. You can use the on-screen piano.'}
+  return midiInputs.scan(true)
 }
-async function port(index:number){
-  silence();midiName='';unlock()
-  try{await connect(index,midi);midiName=portNames[index]??'';midiMessage=midiName?'Connected to '+midiName:'Input disconnected.'}
-  catch{midiMessage='Could not open this input. Try reconnecting your keyboard.'}
+function setAutoConnect(enabled:boolean){
+  studio.autoConnect=enabled
+  persist()
+  void midiInputs.automatic(enabled)
+}
+async function meet(){
+  if(openingDevice)return
+  const request=++meetRequest
+  openingDevice=true
+  try{
+    if(!midiName){
+      await scan()
+      if(request!==meetRequest)return
+    }
+    if(request===meetRequest)await show('instrument')
+  }finally{openingDevice=false}
+}
+function syncScore(){
+  if(!transport||!isPlaying)return
+  transport.setScore(adaptation.lesson)
+  if(page==='practice'&&!unavailable)transport.resumeRest()
 }
 function closeModal(){
+  meetRequest++
   const open=modal
-  if(open==='guide'||open==='sound')silence()
+  if(open==='guide'||open==='sound'||open==='instrument')silence()
   modal=null
   if(dlg?.open)dlg.close()
-  if(open&&page==='practice')transport?.resumeRest()
+  if(open)syncScore()
 }
 async function show(d:Dialog){
   if(isPlaying&&display.mode!=='finished')transport?.pause()
+  meetRequest++
   silence();modal=d;await tick()
   if(d==='help')credits=await fetch('/audio/credits.txt').then(r=>r.text()).catch(()=> 'See bundled credits.')
-  if(d==='sound'){status=piano.status();void scan()}
+  if(d==='sound'){notice='';refreshSound(sound.id);void scan()}
   if(!dlg.open)dlg.showModal()
 }
 function go(target:Page){
   if(page==='history'&&target==='visit')historyScroll=window.scrollY
   closeModal()
-  clearTimeout(sceneTimer);waitingForPedal=false
+  clearTimeout(sceneTimer);waitingForPedal=false;notice=''
   if(transport){
     if(display.mode!=='finished'){transport.leave();mark()}
     transport=undefined
   }
   silence(page==='practice'&&display.mode==='finished');scoreOnly=false
+  if(enlarged)void expand(false)
+  virtualTake=false
+  handFrame=undefined
   page=target
   tick().then(()=>{window.scrollTo(0,0);document.querySelector<HTMLElement>('main')?.focus({preventScroll:true})})
 }
 function enter(p:Player,temporary=false){
-  if(temporary)guestPrefs={dark:studio.dark,volume:studio.volume,still:studio.still,hammerNoise:noise,sustainResonance:resonance}
+  if(temporary)guestPrefs={instruments:studio.instruments,dark:studio.dark,volume:studio.volume,still:studio.still,hammerNoise:noise,sustainResonance:resonance,piano:studio.piano,midiInput:studio.midiInput,autoConnect:studio.autoConnect}
   unlock();profile=p;guest=temporary;name='';adding=false;stage=nextLesson.stage
   historyQuery='';dateFilter='';filter='All visits';category='Play along';query=''
   go('home')
+  midiInputs.start()
 }
 function create(){
   const username=name.trim()||'Pianist'
@@ -241,9 +407,9 @@ function create(){
   persist()
 }
 function signOut(){
-  go('entry');void port(-1);profile=player('Guest');guest=false;visit=makeAttempt(lessons[1],'studio',true)
+  go('entry');midiInputs.stop();profile=player('Guest');guest=false;visit=makeAttempt(lessons[1],'studio',true)
   if(guestPrefs){Object.assign(studio,guestPrefs);guestPrefs=undefined;adjustSound();adjustTone()}
-  midiMessage='';notice='';fullPiano=false;recitalHands=false
+  midiMessage='';notice='';fullPiano=false;recitalHands=false;magnified=false;scoreFraction=undefined
 }
 function darkToggle(){studio.dark=!studio.dark;persist()}
 function pin(id:string){
@@ -273,11 +439,13 @@ function resume(a:Attempt){
   mark()
   transport=new Transport(visit,{
     render:d=>display=d,
-    sound:(n,play)=>{previewing=play?n:0;if(play)strike(n,82);else if(!played.includes(n))liftPitch(n)},
+    sound:(n,play)=>{previewing=play?n:undefined;if(play)strike(n,82);else if(!played.includes(n))liftPitch(n)},
     tick:(accent,force)=>{if(metro||force)piano.click(accent)},
     save:mark,
     finish:complete
   })
+  transport.setScore(adaptation.lesson)
+  if(unavailable)return
   if(a.source==='gala')transport.run('recital')
   else transport.resumeRest()
 }
@@ -311,15 +479,18 @@ function program(){
 function leaveStage(){if(display.mode==='finished')go('recap');else show('quit')}
 function demo(){
   unlock()
+  if(unavailable)return
   if(display.mode==='demo'){transport?.pause();transport?.resumeRest();return}
   silence();transport?.run('demo')
 }
 function pulse(){
+  if(unavailable)return
   unlock();silence()
   if(display.mode==='pulse'||display.mode==='recital'){transport?.pause();transport?.resumeRest()}
   else transport?.run(page==='concert'?'recital':'pulse')
 }
 function tempo(delta:number){
+  if(unavailable)return
   transport?.pause();silence()
   visit.bpm=Math.min(168,Math.max(36,visit.bpm+delta));mark()
   transport?.resumeRest()
@@ -329,6 +500,7 @@ function plan(id:string){
 }
 function guide(id:Guide){profile.guide=id;persist()}
 function toggleHammers(){profile.hammers=!hammers;persist()}
+function toggleKeyLabels(){profile.keyLabels=!keyLabels;persist()}
 function toLibrary(q=''){category='Play along';query=q;go('library')}
 function free(){unlock();go('free')}
 function restart(){
@@ -348,7 +520,9 @@ onMount(()=>{
     pauseOnLoss()
     notify('MIDI input was interrupted. All keys released.')
   },()=>notify('Saved to this PC. The recovery copy could not be updated.'))
-  return ()=>{stopTest();clearInterval(id);void cleanup.then(stop=>stop())}
+  const fullscreen=()=>{if(!document.fullscreenElement)enlarged=false}
+  document.addEventListener('fullscreenchange',fullscreen)
+  return ()=>{document.removeEventListener('fullscreenchange',fullscreen);clearTimeout(rangeTimer);stopTest();clearInterval(id);midiInputs.dispose();void cleanup.then(stop=>stop())}
 })
 </script>
 <svelte:window onkeydown={keyboard} onkeyup={keyup} onblur={pauseOnLoss} onpointerdown={unlock} />
@@ -357,8 +531,35 @@ onMount(()=>{
 {#snippet wordmark()}
  <span class="wordmark">Felt <em>&amp;</em> Forte</span>
 {/snippet}
+ {#snippet keyboardOptions()}
+  <div class="range">
+   <button class="plain range-title" aria-label="Meet your piano" title="Set keyboard size and note range" onclick={meet} disabled={openingDevice}>
+    <Piano/>{rangeName(board)}<ChevronRight/>
+   </button>
+   {#if !instrument}
+    <button class="plain quick-range" onclick={()=>fullPiano=!fullPiano} disabled={held.some(n=>n<36||n>96)}>{fullPiano?'Zoom in':'All 88 keys'}</button>
+   {/if}
+  </div>
+ {/snippet}
+ {#snippet fitNotice()}
+  {#if unavailable}
+    <div class="range-report" role="status">
+      <span>{adaptation.message} Written range {noteName(adaptation.low)}–{noteName(adaptation.high)}.</span>
+      <button class="outline" onclick={meet}>Change range</button><button class="primary" onclick={switchToVirtual}>Use virtual 88 for this take</button>
+    </div>
+  {:else if adaptation.kind!=='original'||virtualTake}
+    <div class="range-report" role="status">{virtualTake?'Virtual 88 · Original score':adaptation.message+' Written range '+noteName(adaptation.low)+'–'+noteName(adaptation.high)}
+     {#if !virtualTake}<button class="plain" onclick={switchToVirtual}>Original on virtual 88</button>{/if}
+    </div>
+  {/if}
+ {/snippet}
 {#snippet hammerToggle()}
  <button class="outline" class:selected={hammers} aria-label="Exposed hammers" aria-pressed={hammers} onclick={toggleHammers}><Hammer/>Hammers</button>
+{/snippet}
+{#snippet shortcutToggle(recital=false)}
+ <button class={recital?'bare':'plain'} title={keyLabels?'Hide computer keyboard letters on the piano. Shortcuts still work.':'Show computer keyboard letters on the piano.'} onclick={toggleKeyLabels}>
+  {#if !recital}<KeyboardIcon/>{/if}{keyLabels?'Hide shortcuts':'Show shortcuts'}
+ </button>
 {/snippet}
 {#snippet frame()}
  <div class="frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
@@ -385,7 +586,7 @@ onMount(()=>{
   <button class:active={page==='history'||page==='visit'} onclick={()=>go('history')}><History/>Recent Lessons</button>
  </nav>
  <div class="utilities">
-  <button class="instrument" aria-label="Sound and MIDI" title="Sound and MIDI" onclick={()=>show('sound')}><Piano/><span>{mute?'Muted':midiName?'MIDI in':'House grand'}</span></button>
+  <button class="instrument" aria-label="Sound and MIDI" title={midiName?sound.name+' · '+midiName:'Sound and MIDI'} onclick={()=>show('sound')}><Piano/><span>{mute?'Muted':midiName?'MIDI in':sound.name}</span></button>
   <button class="icon" aria-label="Studio settings" title="Studio settings" onclick={()=>show('settings')}><Settings2/></button>
   <button class="avatar" aria-label="Change player" title={profile.name} onclick={()=>show('profile')}>{profile.name[0].toUpperCase()}</button>
  </div>
@@ -427,12 +628,14 @@ onMount(()=>{
   </section>
  </main>
 {:else}
- {#if !inHall}{@render nav()}{/if}
- <main tabindex="-1" class:marble={!inHall} class="desk" class:performance={inHall}>
+ {#if !inHall&&!enlarged}{@render nav()}{/if}
+ <main tabindex="-1" class:marble={!inHall} class="desk" class:performance={inHall} class:enlargedDesk={enlarged}>
  {#if !inHall}{@render frame()}{/if}
  {#if page==='home'}
   <div class="content">
-   <div class="heading"><h1>Welcome{attempts.length?' back':''}, {profile.name}.</h1><span class="date">{fullDate(today)}</span></div>
+   <div class="heading"><h1>Welcome{attempts.length?' back':''}, {profile.name}.</h1><div class="actions"><span class="date">{fullDate(today)}</span>
+      <button class="outline setup-link" onclick={meet} disabled={openingDevice} aria-label="Meet your piano"><Piano/>{openingDevice?'Looking for keyboards…':configured?rangeName(configured):'Meet your piano'}<ChevronRight/></button>
+    </div></div>
    <div class="columns homegrid">
     <div class="cover">
      <span class="eyebrow">My Course &nbsp; / &nbsp; {stages[nextLesson.stage-1]}</span>
@@ -556,61 +759,92 @@ onMount(()=>{
        <button class="plain" onclick={()=>beginCourse(nextLesson)}>Continue my course <ArrowRight/></button>
      </section>
     </div>
-    <div class="between ruled foot"><span>{visit.bpm} BPM &nbsp; / &nbsp; {visit.hints?'Fingers & notes':'No hints'} &nbsp; / &nbsp; House grand &nbsp; / &nbsp; Edition 1</span><button class="plain" onclick={()=>go('home')}>Back to Home <ChevronRight/></button></div>
+    <div class="between ruled foot"><span>{visit.bpm} BPM &nbsp; / &nbsp; {visit.hints?'Fingers & notes':'No hints'} &nbsp; / &nbsp; {sound.name} &nbsp; / &nbsp; Edition 1</span><button class="plain" onclick={()=>go('home')}>Back to Home <ChevronRight/></button></div>
    </div>
  {:else if page==='practice'||page==='free'}
-   <div class="content playing" class:freestyle={page==='free'}>
+   <div class="content playing studio-deck" class:withDetail={showDetail} class:freestyle={page==='free'}>
     {#if page==='practice'}
+     <div class="deck-measure" aria-hidden="true" bind:clientHeight={deckHeight}></div>
      <div class="heading">
       <div><span class="eyebrow">{origin[visit.source]} &nbsp; / &nbsp; Bar {now.bar+1} of {lesson.bars.length}</span><h1>{lesson.title}</h1></div>
       <div class="actions">
-       <button class="outline" onclick={demo}>{#if display.mode==='demo'}<Square/>Stop{:else}<Headphones/> Hear it{/if}</button>
+       <button class="outline" disabled={unavailable} onclick={demo}>{#if display.mode==='demo'}<Square/>Stop{:else}<Headphones/> Hear it{/if}</button>
        <div class="step"><button class="icon" aria-label="Slower" onclick={()=>tempo(-4)}><Minus/></button><strong>{visit.bpm} BPM</strong><button class="icon" aria-label="Faster" onclick={()=>tempo(4)}><Plus/></button></div>
        <button class="icon" title="Hand guide" aria-label="Hand guide" onclick={()=>show('guide')}><Hand/></button>
        <button class="icon" title="Lesson notes" aria-label="Lesson notes" onclick={()=>show('tips')}><Info/></button>
       </div>
      </div>
-     <div class="paper lesson-paper" class:enlarged={profile.large}>
-      <Score {lesson} index={display.index} hints={visit.hints} large={profile.large} mark={!display.count}/>
+     {@render fitNotice()}
+     <div class="paper lesson-paper" bind:this={paper} class:enlarged={profile.large} style:height={splitHeight+'px'}>
+      <Score lesson={adaptation.lesson} index={display.index} hints={visit.hints} large={profile.large} mark={!display.count}/>
+     </div>
+     <div class="score-split" class:dragging={!!resizing} tabindex="0" role="slider" aria-label="Resize score and piano" aria-orientation="vertical"
+       aria-valuemin={Math.max(92,Math.round(deckHeight*.11))} aria-valuemax={Math.max(100,Math.round(deckHeight*.5))} aria-valuenow={splitHeight} aria-valuetext={splitHeight+' pixels of music'}
+       title="Drag to resize · Double-click to reset" onpointerdown={dragScore}
+       onpointermove={e=>{if(resizing)resizeScore(resizing.initial+e.clientY-resizing.y)}}
+       onlostpointercapture={()=>resizing=undefined} onkeydown={keyScore} ondblclick={()=>scoreFraction=undefined}>
+       <ChevronsUpDown/>
      </div>
      <div class="cue-row">
        <div class="cue" aria-live="polite">
-        {#if display.count}Count in &nbsp; {display.count} of {lesson.meter}
-        {:else if display.mode==='demo'}Listen to the phrase. <em>{pitch(now.midi)}</em>
-        {:else if display.missed}Try {visit.hints?pitch(now.midi):'the note on the staff'} again.
-        {:else if !now.midi}Rest for {now.beats} beat.
+        {#if unavailable}Range adjustment needed
+        {:else if display.count}Count in &nbsp; {display.count} of {lesson.meter}
+        {:else if display.mode==='demo'}Listen to the phrase. <em>{isRest?'Rest':noteName(now.midi)}</em>
+        {:else if verdict&&verdict.note!==verdict.expected}
+         <span class="correction">× {noteName(verdict.note)}</span>{visit.hints?' → '+noteName(verdict.expected)+' · '+feedbackText(verdict.note,verdict.expected):' · Try the note on the staff again.'}
+        {:else if display.missed}Try {visit.hints?noteName(now.midi):'the note on the staff'} again.
+        {:else if isRest}Rest for {now.beats} beat.
+        {:else if verdict}<span class="matched">✓ {feedbackText(verdict.note,verdict.expected)}</span>{display.beat<0?' · Release when ready':now.beats>1?' · Hold for '+now.beats+' beats · '+display.beat:''}
         {:else if display.beat>0&&now.beats>1}Hold for {now.beats} beats · {display.beat}
         {:else if !visit.hints}Follow the notes on the staff.
-        {:else}<em>{pitch(now.midi)}</em>{now.finger?' · Finger '+now.finger:''} &nbsp; / &nbsp; {now.beats} {now.beats===1?'beat':'beats'}{/if}
+        {:else}<em>{noteName(now.midi)}</em>{now.finger?' · Finger '+now.finger:''} &nbsp; / &nbsp; {now.beats} {now.beats===1?'beat':'beats'}{/if}
        </div>
-       <button class="plain range" onclick={()=>fullPiano=!fullPiano} disabled={played.some(n=>n<31||n>91)}>{fullPiano?'Zoom in':'All 88 keys'}</button>
+       {@render keyboardOptions()}
        <button class="plain guidepill" onclick={()=>show('guide')}
-        aria-label={fingerCue?.finger&&profile.guide!=='none'?(fingerCue.left?'Left':'Right')+' hand, suggested finger '+fingerCue.finger+' on '+pitch(fingerCue.note)+'. Change guide':'Change guide'}>
+        aria-label={fingerCue?.finger&&profile.guide!=='none'?(fingerCue.left?'Left':'Right')+' hand, suggested finger '+fingerCue.finger+' on '+noteName(fingerCue.note)+'. Change guide':'Change guide'}>
         <Hand/>{selectedGuide.name}{profile.guide==='none'?'':fingerCue?.finger?' · Fingering':' · Inferred'}<ChevronRight/>
        </button>
      </div>
     {:else}
-     <div class="heading"><div><span class="eyebrow">On Demand &nbsp; / &nbsp; House grand</span><h1>Free play</h1></div>
+     <div class="heading"><div><span class="eyebrow">On Demand &nbsp; / &nbsp; {sound.name}</span><h1>Free play</h1></div>
       <div class="actions"><button class="outline" onclick={()=>show('guide')} aria-label="Hand guide"><Hand/>{selectedGuide.name}</button>
        {@render hammerToggle()}
        <button class="outline" onclick={()=>show('sound')}><Piano/>Sound &amp; MIDI</button></div>
      </div>
      <div class="cue-row">
-       <div class="cue" aria-live="polite">{#if played.length}<em>{currentKeys}</em>{:else if ringing.length}Pedal held{:else if lastAttack.length}<span class="muted">{lastAttack.map(pitch).join(' · ')}</span>{:else}Play a note or chord.{/if}</div>
-       <button class="plain range" onclick={()=>fullPiano=!fullPiano} disabled={played.some(n=>n<36||n>84)}>{fullPiano?'Zoom in':'All 88 keys'}</button>
+       <div class="cue" aria-live="polite">{#if played.length}<em>{currentKeys}</em>{:else if ringing.length}Pedal held{:else if lastAttack.length}<span class="muted">{lastAttack.map(noteName).join(' · ')}</span>{:else}Play a note or chord.{/if}</div>
+       {@render keyboardOptions()}
        <span class="guidepill muted">{profile.guide==='none'?'Keys only':'Inferred fingering'}</span>
      </div>
     {/if}
-    <Overhead down={press} up={release} {played} {attacks} {velocities} {hammers} preview={previewing} {ringing} skin={profile.guide} cue={fingerCue}
-     showKeys={keyLabels} bind:full={fullPiano} still={studio.still} velocity={attack} context={page==='free'?'free':'practice'}/>
-    <div class="between keyline"><span>{played.length?'Held · '+currentKeys:recentKey?'Last · '+pitch(recentKey):midiName||'A plays middle C'}{ringing.length?'  /  Pedal · '+ringing.map(pitch).join(' · '):''}</span>
-     <button class="plain" onclick={()=>keyLabels=!keyLabels}><KeyboardIcon/>{keyLabels?'Hide shortcuts':'Show shortcuts'}</button>
-     <button class="plain" title="Hold Space for sustain" aria-pressed={pedal} onpointerdown={activateSpace} onlostpointercapture={()=>sustain('screen',false)} onclick={e=>{if(e.detail===0)sustain('screen',!pedal)}}>Sustain {pedal?'on':'· Space'}</button>
+    <div class="keyslot" class:rail={hammers} role="group" aria-label={'Full keyboard · '+rangeName(board)}>
+     <Overhead down={press} up={release} {played} {attacks} {velocities} {hammers} preview={previewing} {ringing} skin={profile.guide} cue={fingerCue}
+      range={board} {feedback} {targetNote} bind:handFrame showKeys={keyLabels} still={studio.still} context={page==='free'?'free':'practice'}/>
+    </div>
+    {#if showDetail}
+     <div class="detail-title"><ZoomIn/> {page==='free'?'Close-up':'Passage'} · {noteName(detail.low)}–{noteName(detail.high)}</div>
+     <div class="keyslot detail" role="group" aria-label={'Enlarged keys · '+rangeName(detail)}>
+      <Overhead down={press} up={release} {played} {attacks} {velocities} hammers={false} preview={previewing} {ringing} skin={profile.guide} cue={fingerCue}
+       range={detail} instrumentRange={board} {handFrame} {feedback} {targetNote} showKeys={keyLabels} still={studio.still} context="detail"/>
+     </div>
+    {/if}
+    <div class="between keyline">
+     <span title={rangeWarning||currentKeys} class:warning={!!rangeWarning} aria-live="polite">{rangeWarning||(played.length?'Held · '+currentKeys:recentKey!==undefined?'Last · '+noteName(recentKey):midiName||(keyLabels&&contains(board,60)?'A plays middle C':rangeName(board)))}{!rangeWarning&&ringing.length?'  /  Pedal · '+ringing.map(noteName).join(' · '):''}</span>
+     {#if board.high-board.low>21}
+      <button class="plain magnify" aria-pressed={showDetail} onclick={()=>magnified=!magnified}>
+       {#if showDetail}<ZoomOut/>Hide magnifier{:else}<ZoomIn/>Magnify passage{/if}
+      </button>
+     {/if}
+     <button class="plain fullscreen" onclick={()=>expand(!enlarged)} aria-pressed={enlarged}>
+      {#if enlarged}<Minimize2/>Exit full screen{:else}<Maximize2/>Full screen{/if}
+     </button>
+     {@render shortcutToggle()}
+     <button class="plain" title="Hold Space for sustain" aria-pressed={pedal} onpointerdown={activateSpace} onlostpointercapture={()=>sustain('screen',false)} onclick={e=>{if(e.detail===0)sustain('screen',!pedal)}}>Sustain{pedal?' on':keyLabels?' · Space':''}</button>
     </div>
     <div class="tools">
     {#if page==='practice'}
-     <button class="outline" class:selected={display.mode==='waiting'} onclick={()=>{transport?.pause();transport?.resumeRest()}}><Hand/> Wait for me</button>
-     <button class="outline" class:selected={display.mode==='pulse'} onclick={pulse}>{#if display.mode==='pulse'}<Pause/>Pause{:else}<Play/>Keep time{/if}</button>
+     <button class="outline" disabled={unavailable} class:selected={display.mode==='waiting'} onclick={()=>{transport?.pause();transport?.resumeRest()}}><Hand/> Wait for me</button>
+     <button class="outline" disabled={unavailable} class:selected={display.mode==='pulse'} onclick={pulse}>{#if display.mode==='pulse'}<Pause/>Pause{:else}<Play/>Keep time{/if}</button>
      <button class="icon" class:selected={metro} aria-pressed={metro} title="Metronome in Keep time" aria-label="Metronome in Keep time" onclick={()=>metro=!metro}><Metronome/></button>
      <button class="icon" class:selected={!!visit.loop} aria-pressed={!!visit.loop} title="Loop this take" aria-label="Loop this take" onclick={()=>{visit.loop=!visit.loop;mark()}}><Repeat2/></button>
      <button class="icon" aria-label="Toggle hints" title="Toggle hints" onclick={()=>{visit.hints=!visit.hints;mark()}}>{#if visit.hints}<Eye/>{:else}<EyeOff/>{/if}</button>
@@ -653,15 +887,23 @@ onMount(()=>{
    <div class="content">
     <div class="paper concertpaper">
      <div class="between"><h2><em>{lesson.title}</em></h2><span>Recital &nbsp;/&nbsp; {visit.bpm} BPM</span></div>
-     <Score {lesson} index={display.index} hints={false} mark={!display.count&&display.mode!=='finished'} large={profile.large}/>
+     <Score lesson={adaptation.lesson} index={display.index} hints={false} mark={!display.count&&display.mode!=='finished'} large={profile.large}/>
     </div>
+    {@render fitNotice()}
+    {#if rangeWarning}<div class="range-report" role="status">{rangeWarning}</div>{/if}
     <div class="between concerttools">
      <strong>{display.count?'Count in · '+display.count+' of '+lesson.meter:display.mode==='finished'?waitingForPedal?'Release the sustain pedal.':'Let the last note fade.':display.beat===-1?'Release when ready':display.mode==='paused'?display.missed?'Try the last note again.':'Paused':'Bar '+(now.bar+1)+' of '+lesson.bars.length}</strong>
      {#if display.mode!=='finished'}
-     <div class="actions">{#if profile.guide!=='none'}<button class="bare" onclick={()=>recitalHands=!recitalHands}>{recitalHands?'Hide hands':'Show hands'}</button>{/if}<button class="bare" onclick={()=>scoreOnly=!scoreOnly}>{scoreOnly?'Show hall':'Score only'}</button><button class="bare" onclick={pulse}>{display.mode==='paused'?'Resume':'Pause'}</button><button class="bare" onclick={leaveStage}>Leave stage</button></div>{/if}
+     <div class="actions">
+      {#if !midiName||instrument||(recitalHands&&profile.guide!=='none')}{@render shortcutToggle(true)}{/if}
+      {#if profile.guide!=='none'}<button class="bare" onclick={()=>recitalHands=!recitalHands}>{recitalHands?'Hide hands':'Show hands'}</button>{/if}
+      <button class="bare" onclick={()=>scoreOnly=!scoreOnly}>{scoreOnly?'Show hall':'Score only'}</button>
+      <button class="bare" disabled={unavailable} onclick={pulse}>{display.mode==='paused'?'Resume':'Pause'}</button>
+      <button class="bare" onclick={leaveStage}>Leave stage</button>
+     </div>{/if}
     </div>
-     {#if recitalHands&&profile.guide!=='none'}
-     <Overhead down={press} up={release} {played} {attacks} {velocities} {hammers} {ringing} skin={profile.guide} showKeys={keyLabels} bind:full={fullPiano} still={studio.still} velocity={attack} context="concert"/>
+     {#if (recitalHands&&profile.guide!=='none')||instrument}
+     <Overhead down={press} up={release} {played} {attacks} {velocities} {hammers} {ringing} skin={recitalHands?profile.guide:'none'} showKeys={keyLabels} range={board} still={studio.still} context="concert"/>
     {:else if !midiName}<Keys down={press} up={release} {held} showKeys={keyLabels}/>{/if}
    </div>
   </div>
@@ -675,16 +917,22 @@ onMount(()=>{
  </main>
 {/if}
 
-<dialog bind:this={dlg} oncancel={e=>{e.preventDefault();closeModal()}} class="marble" aria-label="Studio options">
+<dialog bind:this={dlg} class:configuring={modal==='instrument'} oncancel={e=>{e.preventDefault();closeModal()}} class="marble" aria-label="Studio options">
  <button class="icon close" aria-label="Close" onclick={closeModal}><X/></button>
- {#if modal==='settings'}
+ {#if modal==='instrument'}
+  {#key midiName}
+    <MeetPiano bind:this={setup} device={midiName} initial={remembered(studio,midiName)} save={setKeyboard} cancel={closeModal} connect={()=>show('sound')}/>
+  {/key}
+ {:else if modal==='settings'}
   <span class="eyebrow">{profile.name} / Preferences</span><h2>Studio settings</h2>
   <div class="swatches">
    {#each ['White marble','Black marble'] as m,i}<button class:chosen={studio.dark===Boolean(i)} onclick={()=>{studio.dark=!!i;persist()}}><i style:background-image={'url(/art/'+(i?'nero':'marble')+'.png)'}></i>{m} {studio.dark===Boolean(i)?'✓':''}</button>{/each}
   </div>
+  <button class="setting" onclick={meet} disabled={openingDevice}><Piano/>Meet your piano<span>{configured?rangeName(configured):'Set range'}</span><ChevronRight/></button>
+  <label class="setting"><KeyboardIcon/>Show computer keyboard letters on piano keys<input type="checkbox" checked={keyLabels} onchange={toggleKeyLabels}/></label>
   <button class="setting" onclick={()=>show('guide')}><Hand/>Hand guide<span>{selectedGuide.name}</span><ChevronRight/></button>
   <button class="setting" aria-label="Exposed hammers" aria-pressed={hammers} onclick={toggleHammers}><Hammer/>Exposed hammers<span>{hammers?'On':'Off'}</span></button>
-  <button class="setting" onclick={()=>show('sound')}><Volume2/>Sound &amp; MIDI<span>{midiName||'House grand'}</span><ChevronRight/></button>
+  <button class="setting" onclick={()=>show('sound')}><Volume2/>Sound &amp; MIDI<span>{midiName||sound.name}</span><ChevronRight/></button>
   <div class="setting"><Music2/>Daily takes <div class="step"><button class="icon" aria-label="Decrease goal" onclick={()=>{profile.goal=Math.max(1,profile.goal-1);persist()}}><Minus/></button>{profile.goal}<button class="icon" aria-label="Increase goal" onclick={()=>{profile.goal=Math.min(12,profile.goal+1);persist()}}><Plus/></button></div></div>
   <label class="setting">Fingers and note names in new takes<input type="checkbox" bind:checked={profile.hints} onchange={()=>void tick().then(persist)}/></label>
   <label class="setting">Larger music<input type="checkbox" bind:checked={profile.large} onchange={()=>void tick().then(persist)}/></label>
@@ -692,14 +940,21 @@ onMount(()=>{
   <label class="setting">Quiet practice · skip recaps and applause<input type="checkbox" bind:checked={profile.quiet} onchange={()=>void tick().then(persist)}/></label>
   <button class="setting" onclick={()=>show('help')}><Info/>How to play &amp; credits<ChevronRight/></button>
  {:else if modal==='sound'}
-  <span class="eyebrow">Instrument</span><h2>House grand</h2>
-  <div class="soundpic"></div>
+  <span class="eyebrow">Instrument</span><h2>Sound &amp; MIDI</h2>
+  <div class="soundpic" aria-hidden="true"></div>
+  <div class="actions voices">
+   <select aria-label="Piano sound" value={sound.id} onchange={e=>choosePiano(e.currentTarget.value)}>
+    {#each pianos as option}<option value={option.id}>{option.name}</option>{/each}
+   </select>
+   <button class="outline" onclick={testC}><Play/> Test C</button>
+  </div>
+  <small class="voicing" aria-live="polite">{sound.description}</small>
   <div class="actions">
    <button class="icon" aria-label="Toggle mute" onclick={()=>{mute=!mute;adjustSound()}}>{#if mute}<VolumeX/>{:else}<Volume2/>{/if}</button>
    <input type="range" aria-label="Volume" min="0" max="1" step=".01" bind:value={studio.volume} oninput={e=>{studio.volume=e.currentTarget.valueAsNumber;mute=false;adjustSound();persist()}}/>
-   <button class="outline" onclick={testC}><Play/> Test C</button>
+   <span class="volume-level">{mute?'Muted':Math.round(100*studio.volume)+'%'}</span>
   </div>
-  <small>{mute?'Muted':status}</small>
+  {#if status && status!==sound.name && status!=='Muted'}<small role="status">{status}</small>{/if}
   <div class="tones">
    <label for="hammer-noise">Hammer noise</label>
    <input id="hammer-noise" type="range" min="0" max="1" step=".01" value={noise} aria-valuetext={toneLabel(noise)} oninput={e=>setTone('hammerNoise',e.currentTarget.valueAsNumber)}/>
@@ -708,14 +963,19 @@ onMount(()=>{
    <input id="sustain-resonance" type="range" min="0" max="1" step=".01" value={resonance} aria-valuetext={toneLabel(resonance)} oninput={e=>setTone('sustainResonance',e.currentTarget.valueAsNumber)}/>
    <span aria-hidden="true">{toneLabel(resonance)}</span>
   </div>
-  <small>Play here as you adjust. Hold a note to hear a soft tone one octave below.</small>
+  <small>Hold a note to hear a soft tone one octave below.</small>
   <div class="between ruled"><h3>MIDI keyboard</h3><button class="plain" onclick={scan}>Scan again</button></div>
-  {#each portNames as m,i}<button class="setting" onclick={()=>port(i)}>{m}{#if m===midiName}<Check/>{/if}</button>{/each}
-  <p class="muted">{midiMessage}</p>{#if midiName}<button class="plain" onclick={()=>port(-1)}>Disconnect input</button>{/if}
+  <label class="auto-midi"><input type="checkbox" checked={studio.autoConnect!==false} onchange={e=>setAutoConnect(e.currentTarget.checked)}/>Connect automatically</label>
+  {#each portNames as m}<button class="setting midi-port" aria-pressed={m===midiName} onclick={()=>midiInputs.select(m)}>{m}{#if m===midiName}<Check/>{/if}</button>{/each}
+  <small class="midi-status" class:connected={!!midiName} role="status">{midiMessage}</small>
+  <button class="setting match-keyboard" onclick={()=>show('instrument')} aria-label="Meet your piano">
+   <Piano/>Meet your piano<span>{remembered(studio,midiName)?rangeName(remembered(studio,midiName)!):midiName?'Play the ends':'Choose size'}</span><ChevronRight/>
+  </button>
+  {#if midiName}<button class="plain" onclick={()=>midiInputs.select('')}>Disconnect input</button>{/if}
  {:else if modal==='guide'}
   <span class="eyebrow">Live piano / Overhead view</span><h2>Choose your guide</h2>
   <p>Try a chord here. The keys follow your playing. The hands use the score’s fingering or estimate it from your notes. No camera is used.</p>
-  <Overhead down={press} up={release} {played} {attacks} {velocities} {hammers} {ringing} skin={profile.guide} showKeys={true} still={studio.still} velocity={attack} context="preview"/>
+  <Overhead down={press} up={release} {played} {attacks} {velocities} {hammers} {ringing} skin={profile.guide} range={board} showKeys={keyLabels} still={studio.still} context="preview"/>
   <div class="guidebuttons">{#each guideChoices as g}<button class="outline" class:selected={profile.guide===g.id} onclick={()=>guide(g.id)}>{g.name}</button>{/each}</div>
   <div class="between">{@render hammerToggle()}<button class="primary" onclick={closeModal}>Done</button></div>
  {:else if modal==='profile'}
@@ -748,11 +1008,12 @@ onMount(()=>{
   <button class="primary wide" onclick={()=>go('home')}>Save &amp; leave</button><button class="plain" onclick={closeModal}>Stay at the piano</button>
  {:else if modal==='help'}
   <h2>Playing at the desk</h2>
-  <p>Use the keys printed on the piano or connect MIDI. The overhead hands illustrate fingering. Released notes held by the pedal keep a green mark. A starts at middle C and Z starts one octave lower. Hold Space for sustain when the page is focused.</p>
+  <p>Use your computer keyboard or connect MIDI. Hide shortcuts clears the letters on the piano. A still plays middle C and Z plays one octave lower. Hold Space for sustain when the page is focused. The overhead hands illustrate fingering. Set the full range in Meet your piano. Rose gold marks the target, emerald shows a match, coral shows a different key and blue marks notes held by the pedal.</p>
   <p>Wait for me advances when you release the right note. Keep time starts with a count-in. A missed ending waits for another try. Hear it plays a demonstration without credit.</p>
   <p>Only local progress and preferences are saved. No microphone, camera or performance recording is used.</p>
-  <p>Felt &amp; Forte · 0.3.0 Beta 1<br/>Created by Aaron Stovall</p>
-  <small>Salamander Grand Piano v3 by Alexander Holm, CC BY 3.0. Concert applause by Amada44, CC0. Bravura, Fraunces and DM Sans, OFL.</small>
+  <p>Felt &amp; Forte · 0.4.0 Beta 1<br/>Created by Aaron Stovall</p>
+  <small>Hand animation adapted from OpenPiano, MIT. Hand model based on Dan Ulrich’s Hand - Realistic for Blender Studio, CC0. Piano recordings by Alexander Holm, Versilian Studios, Tom Guder, FreePats and Greg Sullivan. See Sound credits for licenses and changes. Concert applause by Amada44, CC0. Bravura, Fraunces and DM Sans, OFL.</small>
+  <details><summary>OpenPiano license</summary><pre>{openPianoLicense}</pre></details>
   <details><summary>Sound credits</summary><pre>{credits}</pre></details>
  {/if}
 </dialog>

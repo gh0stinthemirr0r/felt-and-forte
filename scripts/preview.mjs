@@ -2,6 +2,7 @@
 // (Playwright, Vite and Svelte), Edge and an FFmpeg build with libx264 and AAC.
 // Use node scripts/preview.mjs with ffmpeg on PATH or FFMPEG set to its executable.
 // Add --hammers to record the exposed action to release/preview/hammers.mp4.
+// Add --hands to frame the guides closely, ending in a two-hand octave chord.
 // PowerShell alternative when FFmpeg is absent, with Python and pip available:
 //   $tools = Join-Path $env:TEMP 'ff-preview-708a\lib'
 //   python -m pip install --target $tools --no-deps --only-binary=:all: imageio-ffmpeg==0.8.2
@@ -20,8 +21,9 @@ import { strict as assert } from "node:assert"
 
 const fps = 50, frames = 12 * fps
 const hammers = process.argv.includes("--hammers")
+const hands = process.argv.includes("--hands")
 const work = await mkdtemp(join(tmpdir(), "ff-overhead-"))
-const target = hammers ? "release/preview/hammers.mp4" : "release/preview/overhead.mp4"
+const target = hands ? "release/preview/hand-guide.mp4" : hammers ? "release/preview/hammers.mp4" : "release/preview/overhead.mp4"
 console.log("Capture directory", work)
 
 // Original miniature in D. Keep the 400 ms lead-in and 640 ms quarter
@@ -62,6 +64,7 @@ play(11, .5, [73], 79)
 play(11.5, .5, [71], 73)
 play(12, 4.5, [50, 57], 58)
 play(12, 4.5, [62, 66, 69], 70)
+if (hands) play(12, 4.5, [74], 66)
 
 const events = Array.from({ length: frames }, () => [])
 for (const { start, end, pitch, velocity } of score) {
@@ -155,6 +158,7 @@ try {
   browser = await chromium.launch({ channel: "msedge", headless: true,
     args: ["--mute-audio", "--enable-unsafe-swiftshader"] })
   const page = await browser.newPage({ viewport: { width: 1440, height: 930 }, deviceScaleFactor: 1 })
+  page.setDefaultNavigationTimeout(120_000)
   page.on("pageerror", err => console.error(err))
   await page.addInitScript(() => {
     const input = { id: "piano", name: "Studio grand", open: async () => {}, close: async () => {} }
@@ -177,6 +181,13 @@ try {
   await click("Studio grand")
   await page.getByText("Connected to Studio grand", { exact: true }).waitFor()
   await click("Close")
+  if (hands) {
+    await click("Meet your piano")
+    await click("Choose manually")
+    await page.getByLabel("Lowest note", { exact: true }).selectOption("41")
+    await page.getByLabel("Highest note", { exact: true }).selectOption("77")
+    await click("Save keyboard")
+  }
   await click("Hide shortcuts")
   await page.mouse.move(2, 2)
   await page.locator('.app.noir .overhead canvas[data-rendered="true"]').waitFor()
@@ -187,9 +198,14 @@ try {
     await page.mouse.move(2, 2)
   }
   await page.evaluate(() => document.fonts.ready)
-  await page.clock.pauseAt(new Date(epoch + 120000))
-  const audio = page.evaluate(renderAudio, { score, frames, fps, hammers })
+  await page.clock.pauseAt(new Date(epoch + 300000))
+  const audio = page.evaluate(renderAudio, { score, frames, fps, hammers: hammers || hands })
   const cdp = await page.context().newCDPSession(page)
+  const area = hands ? await page.locator(".overhead .deck").boundingBox() : null
+  const clip = area ? {
+    x: Math.floor(area.x), y: Math.floor(area.y), scale: 1,
+    width: 2 * Math.ceil(area.width / 2), height: 2 * Math.ceil(area.height / 2),
+  } : undefined
   for (let i = 0; i < frames; i++) {
     if (events[i].length) {
       await page.evaluate(messages => window.playFrame(messages), events[i])
@@ -206,7 +222,7 @@ try {
       for (const list of result) assert.deepEqual(list ? list.split(",").map(Number).sort() : [], expected)
     }
     // Capture every 20 ms of the virtual clock, including motion between attacks.
-    const shot = await cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true })
+    const shot = await cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, clip })
     await writeFile(join(work, i + ".png"), Buffer.from(shot.data, "base64"))
     if (i % 50 === 0) console.log("Frame", i, "of", frames)
   }

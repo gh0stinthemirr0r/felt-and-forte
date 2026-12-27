@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert"
 import { test } from "node:test"
-import { BLACK_LENGTH, BLACK_WIDTH, WHITE_LENGTH, keyAt, keys, windows } from "../src/hands/keyboard.ts"
+import { BLACK_LENGTH, BLACK_WIDTH, WHITE_LENGTH, keyAt, keys, windows, keyboardView, keyWidth, minimumDepth, stageProjection } from "../src/hands/keyboard.ts"
+import { keyScale } from "../src/hands/action.ts"
 import { naturals, sharps, shortcuts } from "../src/keys.ts"
 
 test("all 88 piano keys run from A0 through C8 in ascending order", () => {
@@ -62,5 +63,33 @@ test("the practice keyboard and hand geometry share centers and shortcuts", () =
 })
 
 test("keyAt rejects invalid MIDI piano indices", () => {
-  for (const note of [20, 109, 60.5, Infinity, NaN]) assert.throws(() => keyAt(note), RangeError)
+  for (const note of [-1, 128, 60.5, Infinity, NaN]) assert.throws(() => keyAt(note), RangeError)
+})
+
+test("calibrated ranges include exactly the requested keys, with accidental edge keys fully visible", () => {
+  for (let low = 0; low < 127; low++) for (let high = low+1; high <= 127; high++) {
+    const { visible, start, width } = keyboardView({low, high})
+    assert.equal(visible.length, high-low+1)
+    const first = visible[0], last = visible.at(-1)!
+    assert.equal(first.note, low)
+    assert.equal(last.note, high)
+    assert.equal(first.x - keyWidth(first)/2, start)
+    assert.ok(Math.abs(last.x + keyWidth(last)/2 - start - width) < 1e-8)
+    assert.ok(visible.every((key,i) => key.note === low+i))
+  }
+  assert.throws(() => keyboardView({low:80,high:64}), RangeError)
+})
+
+test("the same camera scale fits black and depressed white key faces when resizing or magnifying", () => {
+  assert.ok(minimumDepth(true) < minimumDepth(false))
+  for (const detail of [true,false]) {
+    for (const height of [119,192,389,612]) for (const width of [12,36,52,75]) {
+      const unit=Math.min(1200/width,height/minimumDepth(detail))
+      const {depth,back}=stageProjection(unit,height,detail)
+      assert.ok(Math.abs(depth*unit-height)<1e-8)
+      assert.ok(BLACK_LENGTH+back>1)
+      assert.ok(WHITE_LENGTH*keyScale(false,1)+back<depth)
+      assert.ok(depth-back<=13)
+    }
+  }
 })

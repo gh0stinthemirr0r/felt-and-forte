@@ -203,6 +203,7 @@ dialog h3{margin:16px 0 8px}
 dialog .close{position:absolute;top:17px;right:16px}
 dialog .wide{margin-top:16px}
 .setting{justify-content:start;width:100%;border-bottom:1px solid var(--hair);text-align:left;min-height:54px;font-size:16px;padding:8px 5px}
+dialog:has(.swatches) .setting{min-height:clamp(44px,5vh,54px)}
 .setting span,.setting .step,.setting input,.setting svg:last-child,.setting>div+svg{margin-left:auto}
 .setting span+svg:last-child{margin-left:0}
 .setting span{font-weight:400;color:var(--muted);font-size:15px}
@@ -264,6 +265,8 @@ dialog .wide{margin-top:16px}
 }
 @media(max-width:950px){
  .heading{gap:14px}
+ .concerttools .actions{gap:6px}
+ .concerttools .actions button{padding-inline:12px}
  .heading .search{flex-basis:200px}
  .columns{grid-template-columns:minmax(0,1.25fr) minmax(284px,1fr)}
  .cover .actions{gap:6px}
@@ -452,4 +455,113 @@ dialog .outline.selected[aria-label="Exposed hammers"]{background:linear-gradien
  .playing:not(.freestyle):has(.exposed){max-width:max(725px,calc(341vh - 1655px))}
  .playing:has(.exposed) .heading h1{font-size:28px}
  .freestyle:has(.exposed) .cue-row{margin-bottom:4px}
+}
+
+/* Leave the entire instrument in the same place while the passage moves. */
+.desk:not(.performance):has(.studio-deck){--desk-pad:clamp(28px,3.6vh,42px);padding:var(--desk-pad) clamp(34px,3.2vw,64px)}
+.desk.enlargedDesk{--header:0px}
+.desk.enlargedDesk:has(.studio-deck){--desk-pad:16px;padding-inline:18px}
+.desk.enlargedDesk .frame{inset:4px}
+.desk.enlargedDesk .frame i{display:none}
+.desk .content.playing.studio-deck{--room:max(460px,calc(100dvh - var(--header) - 2 * var(--desk-pad)));max-width:none;display:flex;flex-direction:column;min-height:var(--room)}
+/* Measure the available height independently of the score, even when a
+   large score or an instrument warning makes the page scroll. */
+.deck-measure{position:absolute;pointer-events:none;visibility:hidden;width:0;height:var(--room)}
+.studio-deck>*{flex:none}
+.playing.studio-deck .keyslot{position:relative;flex:1 0 0;container-type:size;min-height:180px}
+.playing.studio-deck .keyslot.rail{min-height:244px}
+.keyslot>.overhead{height:100%;align-content:center;--available:calc(100cqh - 24px - var(--rail-height,0px))}
+.keyslot>.overhead .deck{
+ /* Keep key length in scale with the fingertips on wide instruments.
+    Reveal more of the case when the window has surplus height. */
+ --max-depth:8;
+ --stage-height:min(var(--available),calc(var(--metre) * var(--max-depth)));
+ --case-height:clamp(0px,calc(var(--available) - var(--stage-height)),210px)
+}
+.keyslot>.overhead.hands .deck{--max-depth:12.25}
+.keyslot.rail>.overhead.exposed{--rail-height:clamp(55px,22cqh,148px)}
+.studio-deck.withDetail .keyslot{min-height:124px}
+.studio-deck.withDetail .keyslot.rail{min-height:156px}
+.studio-deck.withDetail .keyslot.detail{flex:1.05 0 0;min-height:126px}
+.playing.studio-deck .lesson-paper{min-height:92px;overflow:hidden}
+.playing.studio-deck .lesson-paper .score{height:100%;width:100%}
+.playing.studio-deck .lesson-paper .score svg{height:100%!important;max-height:none!important}
+.playing.studio-deck .score-split{align-self:center;position:relative;display:flex;justify-content:center;align-items:center;top:0;width:92px;height:16px;margin:-2px 0 -4px;cursor:ns-resize;border-radius:4px;touch-action:none;color:var(--copper);user-select:none}
+.score-split svg{height:16px}
+.score-split:before,.score-split:after{content:"";height:2px;flex:1;background:var(--metal)}
+.score-split.dragging,.score-split:hover{background:var(--hover)}
+.playing.studio-deck .heading{margin-bottom:10px}
+.playing.studio-deck .heading h1{font-size:clamp(28px,2.45vw,40px)}
+.studio-deck .cue-row{grid-template-columns:minmax(270px,1fr) minmax(0,2fr) minmax(215px,1fr)}
+.studio-deck .cue-row .range{display:flex;align-items:center;gap:14px}
+.studio-deck .cue-row .range button{font-size:14px;min-height:34px}
+.range .quick-range{font-weight:550;color:var(--muted)}
+.range-title svg,.keyline svg,.detail-title svg{height:17px;width:17px}
+.playing.studio-deck .cue-row .cue{padding:9px 0 11px;font-size:clamp(18px,1.65vw,27px)}
+.freestyle.studio-deck .cue-row .cue{font-size:clamp(22px,2.3vw,36px)}
+.playing.studio-deck.freestyle .cue-row{margin:0 0 10px}
+.studio-deck .keyline{gap:clamp(12px,1.75vw,32px)}
+.keyline .plain[aria-pressed="true"]{color:var(--green)}
+.playing.studio-deck .tools{padding-top:8px}
+.playing.studio-deck .keyline .warning{color:var(--copper);white-space:normal}
+.matched{color:var(--green)}
+.correction{color:#ac3c32}
+.noir .correction{color:#ffad9a}
+.range-report{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:7px 16px;font-size:14px;font-weight:600;background:var(--sheet);padding:4px 10px;color:var(--ink);border-radius:4px;margin:4px 0 8px}
+.range-report button{min-height:34px}
+.detail-title{display:flex;gap:7px;align-items:center;justify-content:center;padding:5px 0;color:var(--copper);font-size:13px;font-weight:650}
+.match-keyboard{margin-top:8px}
+dialog:not(.configuring):has(.tones) .soundpic{height:clamp(58px,8vh,120px)}
+dialog:has(.tones) h2{margin-bottom:16px}
+.voices select{flex:1;font:500 21px var(--serif);letter-spacing:-.02em}
+.voicing,.midi-status{margin:7px 0 8px;overflow-wrap:anywhere}
+.auto-midi{display:flex;align-items:center;gap:10px;cursor:pointer;min-height:40px}
+.auto-midi input{margin:0}
+.midi-port{min-height:42px;overflow-wrap:anywhere}
+.midi-port[aria-pressed=true],.midi-status.connected{color:var(--green)}
+.volume-level{min-width:4.5ch;text-align:right;font-variant-numeric:tabular-nums;color:var(--accent)}
+dialog:has(.tones),dialog:has(.setting input[type=checkbox]){padding-block:26px}
+@media(max-height:820px){
+ .studio-deck .cue-row .range button{font-size:13px;min-height:28px}
+ .playing.studio-deck .cue-row .cue{padding:5px 0}
+ .playing.studio-deck .heading{margin-bottom:6px}
+ .playing.studio-deck .heading h1{font-size:27px}
+ .playing.studio-deck .tools{padding-top:5px}
+ .playing.studio-deck.freestyle .cue-row{margin:0 0 5px}
+ .detail-title{padding:3px 0}
+ .playing.studio-deck.withDetail .cue-row .range{padding:0}
+ .playing.studio-deck.withDetail .keyline button{min-height:30px}
+ .playing.studio-deck.withDetail .tools button{min-height:38px}
+ .playing.studio-deck.withDetail .range-report{margin:0;font-size:13px}
+ .playing.studio-deck.withDetail .range-report button{min-height:24px}
+}
+@media(max-width:1140px){
+ .studio-deck .cue-row{grid-template-columns:auto minmax(0,1fr) auto}
+ .studio-deck .cue-row .range{gap:8px}
+ .studio-deck .cue-row .range button{font-size:12px}
+ .studio-deck .cue-row .range svg:last-child{display:none}
+ .studio-deck .keyline button.plain{font-size:13px}
+ .studio-deck .keyline button svg{display:none}
+ .studio-deck .keyline{gap:12px}
+ .studio-deck .cue-row .cue:has(.correction){white-space:normal;font-size:17px}
+}
+@media(max-width:799px){
+ .desk:not(.performance):has(.studio-deck){padding-inline:24px}
+ .studio-deck .cue-row{grid-template-columns:auto auto;gap:0}
+ .studio-deck .cue-row .range{flex-wrap:wrap}
+ .studio-deck .cue-row .guidepill{white-space:normal}
+ .studio-deck .keyline{gap:4px 10px}
+ .studio-deck .keyline button.plain{font-size:12px}
+}
+@media(min-width:800px) and (max-height:685px){
+ .desk:not(.performance):has(.studio-deck.withDetail){--desk-pad:19px}
+ .desk:not(.performance):has(.studio-deck.withDetail) .frame{inset:6px}
+ .playing.studio-deck.withDetail .heading{margin-bottom:3px}
+ .playing.studio-deck.withDetail .heading .eyebrow{display:none}
+ .playing.studio-deck.withDetail .heading h1{font-size:23px;margin:0}
+ .playing.studio-deck.withDetail .heading button{min-height:34px}
+ .playing.studio-deck.withDetail .keyslot:not(.rail){min-height:110px}
+ .playing.studio-deck.withDetail .keyslot.rail{min-height:145px}
+ .playing.studio-deck.withDetail .cue-row .cue{padding:3px 0}
+ .playing.studio-deck.withDetail .detail-title{padding:0}
 }

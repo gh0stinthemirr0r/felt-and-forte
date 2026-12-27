@@ -1,23 +1,23 @@
-import { BLACK_LENGTH, WHITE_LENGTH } from './keyboard.ts'
+import { BLACK_LENGTH, BLACK_WIDTH, WHITE_LENGTH, keyAt } from './keyboard.ts'
 
-// One unit is the width of a white key. The keyboard is drawn in screen
-// space, the hands in world space. Screen depth = z - elevation * SLOPE.
-export const SLOPE=.175
-export const BLACK_RISE=.52
-export const padRadius=[.374,.304,.315,.295,.265]
+// OpenPiano solves in millimetres, relative to the midpoint of an 88-key
+// keyboard. The front edge of a white key is z=0. Crops never move this origin.
+export const MM = 23.5
+export const SLOPE = .175
+export const worldX = (x:number) => (x - 26) * MM
 
-export const keyRise=(black:boolean)=>black?BLACK_RISE:0
-const length=(black:boolean)=>black?BLACK_LENGTH:WHITE_LENGTH
-const travel=(black:boolean)=>black?.27:.35
-
-// A key pivots at its back. Its front travels farther than a contact at
-// mid-key. Project that same travel onto the on-screen key and the pad.
-export function keyScale(black:boolean,pressure:number){
-  return 1-SLOPE*keyGradient(black,pressure)
+// The renderer and the hand rig share the measured positions of this
+// keyboard, including the thinner white stems between adjacent sharps.
+export function keyGeometry(pitch:number) {
+  const key = keyAt(pitch)
+  const x = worldX(key.x)
+  const before = pitch > 0 ? keyAt(pitch - 1) : undefined
+  const after = pitch < 127 ? keyAt(pitch + 1) : undefined
+  const lo = before?.black ? worldX(before.x + BLACK_WIDTH/2) : x-MM/2
+  const hi = after?.black ? worldX(after.x - BLACK_WIDTH/2) : x+MM/2
+  return {x, dark:key.black, stem:[lo,hi]}
 }
-export function keyGradient(black:boolean,pressure:number){
-  return -travel(black)*pressure/length(black)
-}
-export function surfaceY(black:boolean,z:number,pressure:number){
-  return keyRise(black)+keyGradient(black,pressure)*(z-SLOPE*keyRise(black))
+
+export function keyScale(black:boolean,pressure:number) {
+  return 1 + SLOPE * pressure * (black ? .27/BLACK_LENGTH : .35/WHITE_LENGTH)
 }

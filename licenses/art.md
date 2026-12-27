@@ -1,6 +1,6 @@
 # Felt & Forte artwork
 
-Felt & Forte 0.3.0 Beta 1 for Windows. The application bundles local artwork. No standalone license for reuse of the artwork is supplied.
+Felt & Forte 0.4.0-beta.1 for Windows. The hand model and animation code have separate terms below. No separate reuse license is supplied for the other artwork.
 
 ## Supplied artwork
 
@@ -8,11 +8,18 @@ The grand on Home, the listeners during the recital and the audience after relea
 
 ## Generated studies
 
-The threshold, marble, grand, house, wings, guide, deep and light images are generated visual studies from the design phase, bundled under `public/art`. The interface draws the piano keys, notation, finger indicators and metal inlays.
+The threshold, marble, grand, house and wings images are generated visual studies from the design phase, bundled under `public/art`. The interface draws the piano keys, notation, finger indicators and metal inlays.
 
 ## Overhead hands
 
-Amara, Julian and Sofia use `deep.png`, `guide.png` and `light.png` respectively as skin textures and chooser previews. The [hand geometry](https://github.com/gh0stinthemirr0r/felt-and-forte/blob/v0.3.0-beta.1/src/hands/anatomy.ts) and [joint positions](https://github.com/gh0stinthemirr0r/felt-and-forte/blob/v0.3.0-beta.1/src/hands/pose.ts) are generated locally. [Three.js](three.txt) renders both hands under an overhead view. Poses illustrate suggested or estimated fingering. No camera images or recordings of the player are used.
+Felt & Forte uses the hand mesh and portions of the motion and rendering code from [OpenPiano, revision e868211](https://github.com/qiao/openpiano/tree/e868211014a4e4963b6491fc2f164488f46d2d39).
+
+- **Model.** `public/art/openpiano/hand.dat` is an unmodified copy of OpenPiano’s `public/stage/hand.dat`. The [upstream credits](https://github.com/qiao/openpiano/blob/e868211014a4e4963b6491fc2f164488f46d2d39/public/stage/credits.txt) identify the starting mesh as *Hand - Realistic* by Dan Ulrich, [Blender Studio Human Base Meshes](https://www.blender.org/download/demo-files/#assets) v1.4.1, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). OpenPiano added the skeleton, skin weights, surface detail and motion. The left hand mirrors the right.
+- **Animation and rendering.** Copyright (c) 2026 OpenPiano Contributors, [MIT License](OpenPiano.txt). The files in `src/hands/openpiano/` adapt OpenPiano’s `packages/motion/src` and `packages/stage/src` for an overhead [Three.js](three.txt) view with selectable skin tones. Felt & Forte assigns fingers from live notes and lesson cues and drives the rig as keys go down and come back up.
+
+### Earlier illustrations
+
+Earlier development captures used the [LibHand 3D Hand Model and texture](https://www.libhand.org/license.html) by Marin Šarić. Copyright (c) 2011, Marin Saric, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). That prototype adjusted mesh seams, joint pivots and skin weights and added generated skin detail.
 
 ## Black marble
 

@@ -33,9 +33,21 @@ fn midi_ports() -> Vec<String> {
     midi::ports()
 }
 
+#[tauri::command]
+fn piano_fullscreen(window: tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+    window.set_fullscreen(enabled).map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
-fn midi_connect(input: State<'_, Mutex<midi::Input>>, index: i32) -> Result<(), String> {
-    input.lock().map_err(|_| "MIDI unavailable")?.connect(index)
+fn midi_connect(
+    input: State<'_, Mutex<midi::Input>>,
+    index: i32,
+    expected: Option<String>,
+) -> Result<(), String> {
+    input
+        .lock()
+        .map_err(|_| "MIDI unavailable")?
+        .connect(index, expected.as_deref())
 }
 
 fn can_navigate(url: &Url, dev: bool) -> bool {
@@ -55,7 +67,8 @@ fn fit_axis(inner: u32, outer: u32, available: u32) -> u32 {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .manage(Mutex::new(midi::Input::default()))
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
@@ -66,13 +79,13 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             read_studio,
             write_studio,
+            piano_fullscreen,
             midi_ports,
             midi_connect
         ])
         .setup(|app| {
             let folder = app.path().app_local_data_dir()?;
             app.manage(Mutex::new(Studio::new(folder)));
-            app.manage(Mutex::new(midi::Input::new(app.handle().clone())?));
             let config = &app.config().app.windows[0];
             let window = WebviewWindowBuilder::from_config(app, config)?
                 .visible(false)
@@ -101,8 +114,14 @@ fn main() {
             window.show()?;
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Felt & Forte could not start");
+    let mut workers = Some(midi::Workers::start(app.handle().clone()).expect("MIDI unavailable"));
+    app.run(move |_, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            drop(workers.take());
+        }
+    });
 }
 
 #[cfg(test)]

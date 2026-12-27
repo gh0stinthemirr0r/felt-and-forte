@@ -2,7 +2,7 @@
 
 [Notice index](README.md) · [Collected texts](Rust-notices.md) · [Additional notices](README.md#gaps) · [Rust standard library](Rust-standard-library.html)
 
-The Windows x64 build of 0.3.0 Beta uses Rust 1.98.1 with the MSVC target and the default features in the application manifest. The local frozen Cargo graph and the release dependency files agree on **239 external package versions**. The snapshot excludes inactive platforms, development-only dependencies and the application's own code.
+The Windows x64 build of 0.4.0-beta.1 uses Rust 1.98.1 with the MSVC target and the default features in the application manifest. The local frozen Cargo graph and the release dependency files agree on **239 external package versions**. The snapshot excludes inactive platforms, development-only dependencies and the application's own code.
 
 * **Normal** covers 149 versions reached through normal edges without procedural macros.
 * **Build** adds 90 versions reached only through build scripts or procedural macros. The inventory includes these as a precaution. Graph membership alone does not establish that a particular function survives linking.

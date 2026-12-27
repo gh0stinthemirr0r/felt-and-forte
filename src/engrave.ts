@@ -1,4 +1,5 @@
 import type { Lesson } from "./course.ts"
+import { writtenPitch } from "./practiceRange.ts"
 
 type Event = Lesson["bars"][number][number]
 type Head = Event & {
@@ -12,6 +13,7 @@ type Head = Event & {
   selected: boolean
   cueWidth: number
   ledgers: number[]
+  rest: boolean
 }
 type Beam = { x1: number; y1: number; x2: number; y2: number; up: boolean }
 
@@ -45,7 +47,7 @@ const durations = new Map([
 
 function eventDescription(head: Head, hints: boolean) {
   const duration = durations.get(head.beats)
-  const name = head.midi ? head.label + " " + duration + " note" : duration + " rest"
+  const name = head.rest ? duration + " rest" : head.label + " " + duration + " note"
   const finger = hints && head.finger ? ", finger " + head.finger : ""
   return (head.selected ? "Current, " : "") + name + finger
 }
@@ -78,7 +80,7 @@ function groupEighths(heads: Head[], meter: number) {
   let group: Head[] = []
   let beat = 0
   for (const head of heads) {
-    const eighth = head.beats === 0.5 && head.midi !== 0
+    const eighth = head.beats === 0.5 && !head.rest
     if (!eighth || beat % (meter === 4 ? 2 : 1) === 0) {
       beamGroup(group, beams)
       group = []
@@ -97,14 +99,19 @@ export function engrave(lesson: Lesson, index: number, width: number, large: boo
   const all = bars.map((notes, number) => {
     const first = cursor
     cursor += notes.length
-    const bass = notes.every(note => note.midi < 60)
+    // Keep the original staff and hand part legible even on controllers
+    // several octaves away. Mark the register change on its own measure.
+    const bass = notes.every(note => writtenPitch(note) < 60)
+    const moved = notes.find(note => writtenPitch(note) !== note.midi)
+    const change = moved ? (moved.midi - writtenPitch(moved)) / 12 : 0
+    const octave = change ? Math.abs(change) + " oct. " + (change > 0 ? "up" : "down") : ""
     const weights = notes.map((note, i) => {
       // A detached eighth needs space to its right for the curved flag.
       const single = notes[i - 1]?.beats !== 0.5 && notes[i + 1]?.beats !== 0.5
       return single && note.beats === 0.5 ? 1 : Math.sqrt(note.beats)
     })
     const weight = weights.reduce((sum, item) => sum + item, 0)
-    return { notes, number, first, bass, weight, weights }
+    return { notes, number, first, bass, weight, weights, octave }
   })
   const current = all.findLastIndex(bar => bar.first <= index)
   const perPage = large || available < 540 ? 1 : 4
@@ -131,11 +138,13 @@ export function engrave(lesson: Lesson, index: number, width: number, large: boo
     x += padding
 
     const heads: Head[] = bar.notes.map((note, j) => {
-      const { y, label } = staffPosition(note.midi, bar.bass)
+      const written = writtenPitch(note)
+      const { y, label: original } = staffPosition(written, bar.bass)
+      const label = written === note.midi ? original : letters[note.midi % 12] + (Math.floor(note.midi / 12) - 1)
       const up = y > centerLine
       const step = unit * bar.weights[j]
       const head = {
-        ...note, label, x, y, up,
+        ...note, label, x, y, up, rest: written === 0,
         index: bar.first + j,
         stemEnd: y + (up ? -3.5 : 3.5),
         beamed: false,
@@ -149,10 +158,10 @@ export function engrave(lesson: Lesson, index: number, width: number, large: boo
     x = right
     const beams = groupEighths(heads, meter)
     const description = "Bar " + (bar.number + 1) + ", " + (bar.bass ? "bass" : "treble") + " clef. " +
-      heads.map(head => eventDescription(head, hints)).join(". ")
+      (bar.octave ? bar.octave + ". " : "") + heads.map(head => eventDescription(head, hints)).join(". ")
     return {
       left, right, heads, beams, number: bar.number + 1, showClef: clefs[i],
-      bass: bar.bass, final: bar.number === bars.length - 1, description,
+      bass: bar.bass, final: bar.number === bars.length - 1, description, octave: bar.octave,
     }
   })
   const label = title + ". " + meter + "/4, " + bpm + " BPM. " + measures.map(bar => bar.description).join(". ")

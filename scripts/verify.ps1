@@ -24,10 +24,16 @@ try {
     Invoke-StudioCheck 'npm.cmd' @('run', 'check')
     Invoke-StudioCheck 'npm.cmd' @('test')
     Invoke-StudioCheck 'npm.cmd' @('run', 'build')
+    Invoke-StudioCheck 'npm.cmd' @('run', 'test:openpiano')
     Invoke-StudioCheck 'npm.cmd' @('run', 'overhead')
     Invoke-StudioCheck 'npm.cmd' @('run', 'smoke')
     Invoke-StudioCheck 'node' @('tests/mixer.mjs')
+    Invoke-StudioCheck 'npm.cmd' @('run', 'test:voices')
+    Invoke-StudioCheck 'npm.cmd' @('run', 'test:samples')
+    Invoke-StudioCheck 'npm.cmd' @('run', 'test:hotplug')
     Invoke-StudioCheck 'node' @('tests/beta.mjs')
+    Invoke-StudioCheck 'npm.cmd' @('run', 'keyboard-setup')
+    Invoke-StudioCheck 'npm.cmd' @('run', 'mirror')
 
     # The default Tauri feature embeds the production frontend built above.
     $manifest = 'src-tauri/Cargo.toml'

@@ -1,3 +1,5 @@
+import { isMidiNote } from "./instruments.ts"
+
 type Layer = "hammer" | "resonance"
 type Attach = (source: AudioScheduledSourceNode, level: number, kind: Layer) => AudioParam
 const both = { hammer: true, resonance: true }
@@ -39,7 +41,7 @@ export class PianoTone {
   private readonly ctx: BaseAudioContext
   private readonly strikes: AudioBuffer[]
   private readonly string: PeriodicWave
-  private readonly previous = new Int8Array(109).fill(-1)
+  private readonly previous = new Int8Array(128).fill(-1)
   private seed = 41833
 
   constructor(ctx: BaseAudioContext) {
@@ -49,7 +51,7 @@ export class PianoTone {
   }
 
   play(note: number, now: number, velocity: number, attach: Attach, enabled = both): void {
-    if (!Number.isInteger(note) || note < 21 || note > 108 || !Number.isFinite(velocity) || velocity <= 0) return
+    if (!isMidiNote(note) || !Number.isFinite(velocity) || velocity <= 0) return
     if (enabled.hammer) {
       const strength = Math.min(velocity / 127, 1)
       const source = this.ctx.createBufferSource()

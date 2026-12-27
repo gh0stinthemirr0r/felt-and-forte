@@ -1,3 +1,6 @@
+Felt & Forte · 557 recordings from five pianos
+
+House grand · Yamaha C5
 Salamander Grand Piano v3 by Alexander Holm
 Creative Commons Attribution 3.0 Unported (CC BY 3.0)
 https://creativecommons.org/licenses/by/3.0/
@@ -10,11 +13,49 @@ https://github.com/sfzinstruments/SalamanderGrandPiano
 MP3 distribution by Jan Forst
 https://github.com/darosh/samples-piano-mp3
 
-Felt & Forte bundles 60 unmodified stereo MP3 files from velocity layers
-5 and 13 of the MP3 distribution, version 1.0.5. The filenames use MIDI
-numbers. Playback skips leading silence, adjusts level, transposes between
-samples, blends dynamics and shapes note releases. The metronome, fallback tone,
-hammer noise and lower-octave resonance are synthesized locally.
+60 unchanged stereo MP3s from layers 5 and 13, version 1.0.5.
+
+Concert grand
+Steinway B from the Versilian Community Sample Library by Versilian Studios LLC
+CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+https://github.com/sgossner/VCSL/tree/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Chordophones/Zithers/Grand%20Piano%2C%20Steinway%20B/NoSus
+126 close-mic recordings with the pedal up, 42 pitches at layers 2, 3 and 4.
+Converted to full-length stereo Ogg Vorbis, quality 7.
+
+Felt piano
+Fuchs & Möhr upright by Tom Guder, released into the public domain.
+https://www.polyphone.io/en/forum/your-creations/850-acoustic-felt-piano-upright-fuchs-mohr
+264 stereo WAVs covering all 88 keys at three dynamics.
+Converted to stereo Ogg Vorbis, quality 7. Tuning adjusted per note at playback.
+
+Studio upright
+FreePats Upright Piano KW, version 2022-02-21
+Kawai upright recorded by Gonzalo and Roberto, edited by Roberto.
+CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html#UprightKW
+65 unchanged stereo FLACs from two layers. B0vH.flac omitted.
+Playback uses the original sustain loops and adjusts tuning.
+
+Electric piano
+Wurlitzer EP200 Electric Piano v1.1 by Greg Sullivan, recorded from his EP203W.
+SFZ mapping and fixes by kinwie. All 42 FLAC files are unchanged.
+Playback uses the supplied tuning and loop points.
+Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+https://creativecommons.org/licenses/by/3.0/
+https://creativecommons.org/licenses/by/3.0/legalcode
+https://github.com/sfzinstruments/GregSullivan.E-Pianos/tree/master/Wurlitzer%20EP200
+https://www.sullivang.net/wurlitzer-ep203w-electric-piano-for-gigasampler-gigastudio
+
+Preparation and playback
+Filenames use MIDI note numbers and velocity layers. For each piano we also
+joined the first 0.6 to 2 seconds of each recording at half gain in a 16-bit FLAC.
+The same credits and licenses apply to these excerpts.
+Playback skips leading silence, adjusts level, transposes between samples,
+blends dynamics and fades released notes. The metronome, hammer noise,
+lower-octave resonance and fallback tone are synthesized locally.
+The fallback can sound during startup or if a recording fails to load.
 
 Optional recital applause
 Sound Effects - Applause after a concert by Amada44, 17 April 2014

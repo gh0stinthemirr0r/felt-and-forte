@@ -5,6 +5,7 @@ param()
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = Split-Path -Parent $PSScriptRoot
 $package = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
@@ -40,7 +41,7 @@ Get-ChildItem -LiteralPath $licenseDir -Recurse -File | Sort-Object FullName | F
     $relative = $_.FullName.Substring($licenseDir.Length + 1).Replace('\', '/')
     $files["licenses/$relative"] = $_.FullName
 }
-foreach ($required in 'licenses/README.md', 'licenses/piano.md', 'licenses/WebView2-LICENSE.txt', 'licenses/Rust-notices.md') {
+foreach ($required in 'licenses/README.md', 'licenses/piano.md', 'licenses/OpenPiano.txt', 'licenses/WebView2-LICENSE.txt', 'licenses/Rust-notices.md') {
     if (-not $files.Contains($required)) { throw "Missing $required." }
 }
 try {

@@ -1,129 +1,15 @@
-// Alexander Holm's Salamander Grand Piano v3. See licenses/piano.md.
+// Instrument sources, licenses and sampling details are in licenses/piano.md.
 import { PianoTone, toneDefaults, bloomDelay } from './tone.ts'
-type Layer = 5 | 13
-type Sample = {
-  root: number
-  layer: Layer
-  buffer: AudioBuffer
-  offset: number
-  level: number
-}
-
-const cache = new Map<number, Sample>()
-const pending = new Set<number>()
-const failed = new Set<number>()
-const queue: number[] = []
-let decoder: OfflineAudioContext | undefined
-let decoding = 0
-let memory = 0
-const budget = 112 * 1024 * 1024
-
-// Both layers have different hammer lead-ins. Trim silence, preserving a
-// short attack ramp. Match the layers by the energy of the first strike.
-function prepare(buffer: AudioBuffer, root: number, layer: Layer): Sample {
-  const left = buffer.getChannelData(0)
-  const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left
-  const end = Math.min(left.length, Math.round(0.25 * buffer.sampleRate))
-  let peak = 0
-  let energy = 0
-  for (let i = 0; i < end; i++) {
-    peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]))
-    energy += left[i] ** 2 + right[i] ** 2
-  }
-  if (!(peak > 0.001)) throw new Error("Empty piano recording")
-  let first = 0
-  while (Math.max(Math.abs(left[first]), Math.abs(right[first])) < 0.04 * peak) first++
-  const rms = Math.sqrt(energy / (2 * end))
-  const level = Math.min(4.5, 0.39 / (0.68 * peak + 1.1 * rms))
-  const offset = Math.max(0, first / buffer.sampleRate - 0.002)
-  return { root, layer, buffer, offset, level }
-}
-
-const byteLength = (b: AudioBuffer) => b.length * b.numberOfChannels * Float32Array.BYTES_PER_ELEMENT
-
-async function load(key: number) {
-  const root = Math.floor(key / 100)
-  const layer = key % 100 as Layer
-  try {
-    decoder ??= new OfflineAudioContext(2, 1, 48000)
-    const res = await fetch(new URL(`audio/${root}v${layer}.mp3`, document.baseURI))
-    if (!res.ok) throw new Error("Piano recording unavailable")
-    const buffer = await decoder.decodeAudioData(await res.arrayBuffer())
-    const sample = prepare(buffer, root, layer)
-    cache.set(key, sample)
-    memory += byteLength(buffer)
-    // Playing sources retain their own reference, so eviction cannot cut a note.
-    while (memory > budget && cache.size > 1) {
-      const [oldKey, old] = cache.entries().next().value!
-      memory -= byteLength(old.buffer)
-      cache.delete(oldKey)
-    }
-  } catch {
-    failed.add(key)
-  } finally {
-    pending.delete(key)
-    decoding--
-    drain()
-  }
-}
-
-function drain() {
-  while (decoding < 3 && queue.length) {
-    decoding++
-    void load(queue.shift()!)
-  }
-}
-
-function request(root: number, layer: Layer, urgent = false) {
-  const key = root * 100 + layer
-  if (cache.has(key) || failed.has(key)) return
-  if (pending.has(key)) {
-    const index = queue.indexOf(key)
-    if (!urgent || index < 1) return
-    queue.splice(index, 1)
-  }
-  pending.add(key)
-  if (urgent) queue.unshift(key)
-  else queue.push(key)
-  drain()
-}
-
-// Warm the first melody without opening an output device. Decode other
-// pitches on demand. A cold strike is never queued or replayed after loading.
-if (typeof document !== "undefined" && typeof OfflineAudioContext !== "undefined") {
-  for (const root of [60, 63, 66, 69, 72, 57]) request(root, 13)
-  for (const root of [60, 63, 66]) request(root, 5)
-}
-
-function recordings(midi: number, velocity: number) {
-  const root = Math.round(midi / 3) * 3
-  const blend = Math.max(0, Math.min(1, (velocity - 55) / 36))
-  if (blend > 0) request(root, 13, true)
-  if (blend < 1) request(root, 5, true)
-  // A neighbouring recording is a better temporary match than a synthetic
-  // tone. Use the other dynamic at this pitch before reaching further away.
-  let nearest: number | undefined
-  for (const { root: pitch } of cache.values()) {
-    if (nearest === undefined || Math.abs(midi - pitch) < Math.abs(midi - nearest)) nearest = pitch
-  }
-  if (nearest === undefined || Math.abs(midi - nearest) > 6) return []
-  const soft = cache.get(nearest * 100 + 5)
-  const loud = cache.get(nearest * 100 + 13)
-  const layers: [Sample, number][] = []
-  if (soft && (!loud || blend < 1)) layers.push([soft, loud ? Math.cos(blend * Math.PI / 2) : 1])
-  if (loud && (!soft || blend > 0)) layers.push([loud, soft ? Math.sin(blend * Math.PI / 2) : 1])
-  for (const [sample] of layers) {
-    const key = sample.root * 100 + sample.layer
-    cache.delete(key)
-    cache.set(key, sample)
-  }
-  return layers
-}
+import { isMidiNote } from './instruments.ts'
+import { defaultPiano, isPianoId, pianos, pianoStrike, playbackRate, samplesFor, type PianoId, type Recording } from './pianos.ts'
+import { attackSeconds, getTake, loadFull, preparePiano, ready, type Take } from './recordings.ts'
 
 type Voice = {
   envelope: GainNode
   layers: Partial<Record<'hammer'|'resonance', GainNode>>
   sources: Set<AudioScheduledSourceNode>
+  stopping: boolean
+  release: number
   held: boolean
   attackEnd: number
 }
@@ -131,6 +17,7 @@ const keys = new Map<number, Voice>()
 const tails = new Set<Voice>()
 let sustaining = false
 let masterVolume = 0.8
+let selected: PianoId = defaultPiano
 const levels: Record<'hammer'|'resonance', number> = {
   hammer: toneDefaults.hammerNoise, resonance: toneDefaults.sustainResonance,
 }
@@ -157,9 +44,6 @@ function open() {
   ctx.onstatechange = () => {
     if (ctx === mixer?.ctx && ctx.state !== "running") stop()
   }
-  // A few widely spaced anchors allow immediate transposition while the
-  // exact register loads. No background fetches leave the application.
-  for (const root of [54, 48, 78, 42, 84, 36, 90, 30, 96, 24, 102, 108]) request(root, 13)
   return { ctx, bus, master, tone: new PianoTone(ctx) }
 }
 
@@ -176,11 +60,13 @@ async function unlock(): Promise<void> {
   }
 }
 
-function makeVoice(midi?: number): Voice {
+function makeVoice(midi?: number, release = .37): Voice {
   const { ctx, bus } = mixer!
   const envelope = ctx.createGain()
   envelope.connect(bus)
-  const voice: Voice = { envelope, layers: {}, sources: new Set(), held: true, attackEnd: ctx.currentTime }
+  const voice: Voice = {
+    envelope, release, layers: {}, sources: new Set(), stopping: false, held: true, attackEnd: ctx.currentTime,
+  }
   tails.add(voice)
   if (midi !== undefined) keys.set(midi, voice)
   return voice
@@ -206,6 +92,7 @@ function attach(voice: Voice, source: AudioScheduledSourceNode, level: number, m
 }
 
 function fade(voice: Voice, seconds: number) {
+  voice.stopping = true
   // An immediate key-up must not cancel the velocity ramp and expose
   // the GainNode's default full volume, even within one render quantum.
   const start = Math.max(voice.attackEnd, voice.envelope.context.currentTime)
@@ -215,8 +102,74 @@ function fade(voice: Voice, seconds: number) {
   for (const source of voice.sources) source.stop(start + seconds)
 }
 
+// Only the initial attack is resident for every note. Continue from the
+// same timestamp in the full recording, without ever re-triggering an attack.
+function playRecording(voice: Voice, take: Take, weight: number, midi: number, now: number) {
+  const { ctx } = mixer!
+  const { recording: r, offset } = take
+  const rate = playbackRate(r, midi)
+  const start = ctx.createBufferSource()
+  start.buffer = take.buffer
+  start.playbackRate.value = rate
+  const level = take.level * weight
+  const gain = attach(voice, start, level, midi)
+  if (!take.packed) {
+    playFull(start, r, gain, now, offset, rate)
+    return
+  }
+
+  // Never let a packed attack run into the next note, even on decode failure.
+  const seconds = attackSeconds[r.piano]
+  const end = now + (seconds - offset) / rate
+  const fadeAt = end - Math.min(.065, (end - now) * .25)
+  gain.setValueAtTime(level, fadeAt)
+  gain.linearRampToValueAtTime(0, end)
+  start.start(now, r.slot * seconds + offset)
+  start.stop(end)
+  void loadFull(r).then(tail => {
+    if (!tail || !voice.sources.has(start) || voice.stopping) return
+    // Web Audio schedules starts at frame boundaries. Align both recordings
+    // and crossfade at unity gain, since their waveforms are correlated.
+    const when = Math.ceil(Math.max(now + .15 / rate, ctx.currentTime + .012) * ctx.sampleRate) / ctx.sampleRate
+    const elapsed = (when - now) * rate
+    const crossfade = Math.min(.025, .04 / rate)
+    if (when + crossfade >= fadeAt || elapsed + tail.offset >= (r.loopEnd || tail.buffer.duration)) return
+    const source = ctx.createBufferSource()
+    source.buffer = tail.buffer
+    source.playbackRate.value = rate
+    const sustain = attach(voice, source, 0, midi)
+    gain.cancelScheduledValues(fadeAt)
+    gain.setValueAtTime(level, when)
+    gain.linearRampToValueAtTime(0, when + crossfade)
+    sustain.setValueAtTime(0, when)
+    sustain.linearRampToValueAtTime(level / 2, when + crossfade)
+    playFull(source, r, sustain, when, elapsed + tail.offset, rate)
+  })
+}
+
+function playFull(source: AudioBufferSourceNode, r: Recording, gain: AudioParam, now: number, offset: number, rate: number) {
+  if (r.loopEnd) {
+    source.loop = true
+    source.loopStart = r.loopStart
+    source.loopEnd = r.loopEnd
+    const decay = r.piano === "electric" ? 1.6 : 2.4
+    const loopAt = now + Math.max(.05, (r.loopStart - offset) / rate)
+    gain.setTargetAtTime(0, loopAt, decay)
+    source.start(now, offset)
+    source.stop(loopAt + 9 * decay)
+  } else {
+    source.start(now, offset)
+  }
+}
+
+function setVoice(id: PianoId) {
+  if (!isPianoId(id) || id === selected) return
+  selected = id
+  void preparePiano(id)
+}
+
 function on(midi: number, velocity = 80) {
-  if (!Number.isInteger(midi) || midi < 21 || midi > 108 || !Number.isFinite(velocity)) return
+  if (!isMidiNote(midi) || !Number.isFinite(velocity)) return
   if (velocity <= 0) return off(midi)
   velocity = Math.min(127, velocity)
   if (!mixer) void unlock()
@@ -226,10 +179,12 @@ function on(midi: number, velocity = 80) {
 
   const previous = keys.get(midi)
   if (previous) fade(previous, sustaining ? 0.12 : 0.04)
-  const voice = makeVoice(midi)
-  const layers = recordings(midi, velocity)
+  const { power, release } = pianoStrike(selected, midi, velocity)
+  const voice = makeVoice(midi, release)
+  const layers = samplesFor(selected, midi, velocity)
   const now = ctx.currentTime
-  const strike = 0.035 + 0.965 * (velocity / 127) ** 1.35
+  const strength = velocity / 127
+  const strike = 0.035 + 0.965 * strength ** power
   voice.attackEnd = now + attackTime
   voice.envelope.gain.setValueAtTime(0, now)
   voice.envelope.gain.linearRampToValueAtTime(strike, voice.attackEnd)
@@ -246,24 +201,30 @@ function on(midi: number, velocity = 80) {
       return attach(voice, source, level, midi, layer)
     }, { hammer: levels.hammer > 0, resonance: levels.resonance > 0 })
   }
-  if (layers.length) {
-    for (const [sample, weight] of layers) {
-      const source = ctx.createBufferSource()
-      source.buffer = sample.buffer
-      source.playbackRate.value = 2 ** ((midi - sample.root) / 12)
-      attach(voice, source, sample.level * weight, midi)
-      source.start(now, sample.offset)
+  const takes = layers.map(([sample, weight]) => ({ take: getTake(sample), weight }))
+  const first = takes[0].take
+  const second = takes[1]?.take
+  if (first || second) {
+    if (first && second && first !== second) {
+      playRecording(voice, first, takes[0].weight, midi, now)
+      playRecording(voice, second, takes[1].weight, midi, now)
+    } else {
+      playRecording(voice, (first ?? second)!, 1, midi, now)
     }
     return
   }
 
-  // A brief additive piano-like fallback when all nearby samples are cold
-  // or unavailable. Its overtones decay faster than the fundamental.
+  // A startup or damaged-file fallback only. Never delay a live MIDI note.
   const hz = 440 * 2 ** ((midi - 69) / 12)
-  for (const [multiple, level, decay] of [[1, 0.19, 1.6], [2.001, 0.075, 0.55], [3.006, 0.04, 0.17]]) {
-    if (multiple * hz >= ctx.sampleRate / 2) continue
+  const partials = [
+    { frequency: hz, level: .19, decay: 1.6 },
+    { frequency: 2.001 * hz, level: .075, decay: .55 },
+    { frequency: 3.006 * hz, level: .04, decay: .17 },
+  ]
+  for (const { frequency, level, decay } of partials) {
+    if (frequency >= ctx.sampleRate / 2) continue
     const oscillator = ctx.createOscillator()
-    oscillator.frequency.value = hz * multiple
+    oscillator.frequency.value = frequency
     const amplitude = attach(voice, oscillator, level, midi)
     amplitude.setTargetAtTime(0, now, decay)
     oscillator.start(now)
@@ -277,8 +238,7 @@ function off(midi: number) {
   voice.held = false
   if (sustaining) return
   keys.delete(midi)
-  // The top strings of a grand ring more freely after key-up.
-  fade(voice, midi >= 89 ? 1.8 : midi < 48 ? 0.55 : 0.37)
+  fade(voice, voice.release)
 }
 
 function pedal(down: boolean) {
@@ -341,11 +301,11 @@ function status(): string {
   if (!mixer) return "Ready to play"
   if (mixer.ctx.state !== "running") return "Audio paused"
   if (!masterVolume) return "Muted"
-  if (cache.size) return "House grand"
-  return pending.size ? "Loading piano" : "Practice tone"
+  if (ready(selected)) return pianos.find(p => p.id === selected)!.name
+  return "Loading piano"
 }
 
-export const piano = { unlock, on, off, pedal, stop, volume, tone, click, status }
+export const piano = { unlock, on, off, pedal, stop, volume, tone, voice: setVoice, click, status }
 
 // An optional CC0 concert recording, independent of pedal and keys. A failed
 // or late load stays silent so it can never start after leaving the review.

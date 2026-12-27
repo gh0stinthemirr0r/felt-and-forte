@@ -1,6 +1,6 @@
 # Third-party notices
 
-Felt & Forte · Windows x64 · 0.3.0 Beta
+Felt & Forte · Windows x64 · 0.4.0-beta.1
 
 ## Interface, graphics, notation and sound
 
@@ -11,16 +11,22 @@ Felt & Forte · Windows x64 · 0.3.0 Beta
 | [devalue](devalue.txt) | 6.0.4 | MIT |
 | [esm-env](esm-env.txt) | 1.2.2 | MIT |
 | [Three.js](three.txt) | 0.180.0 | MIT |
+| [OpenPiano hand animation and rendering](OpenPiano.txt) | OpenPiano Contributors, revision `e868211` | MIT |
+| [Hand - Realistic](art.md#overhead-hands) | Dan Ulrich, Blender Studio Human Base Meshes v1.4.1, via OpenPiano | CC0 1.0 |
 | [Lucide icons](@lucide-svelte.txt) | @lucide/svelte 1.94.0 | ISC and the accompanying Feather MIT notice |
 | [Fraunces](@fontsource-fraunces.txt) | @fontsource/fraunces 5.2.9 | OFL-1.1 |
 | [DM Sans](@fontsource-variable-dm-sans.txt) | @fontsource-variable/dm-sans 5.3.1 | OFL-1.1 |
 | [Bravura](Bravura.txt) | Steinberg Media Technologies | OFL-1.1 |
-| [Salamander Grand Piano v3](piano.md) | Alexander Holm, MP3 distribution by Jan Forst | CC BY 3.0 |
-| [Concert applause](piano.md) | Amada44, stereo edit of two excerpts | CC0 1.0 |
+| [Salamander Grand Piano v3](piano.md#house-grand) | Alexander Holm, MP3 distribution by Jan Forst | CC BY 3.0 |
+| [Steinway B](piano.md#concert-grand) | Versilian Studios LLC, Versilian Community Sample Library | CC0 1.0 |
+| [Fuchs & Möhr felt upright](piano.md#felt-piano) | Tom Guder, three-layer WAV collection | Public domain |
+| [FreePats Upright Piano KW](piano.md#studio-upright) | Gonzalo and Roberto, Kawai upright, version 2022-02-21 | CC0 1.0 |
+| [Wurlitzer EP200 Electric Piano](piano.md#electric-piano) | Greg Sullivan, v1.1, SFZ mapping by kinwie | CC BY 3.0 |
+| [Concert applause](piano.md#optional-recital-applause) | Amada44, stereo edit of two excerpts | CC0 1.0 |
 
 The Svelte notice and the three supporting JavaScript notices are verbatim copies from the installed packages. They include libraries referenced by Svelte’s runtime sources even where the bundler can remove unused code.
 
-The [Three.js notice](three.txt) is a verbatim copy of `node_modules/three/LICENSE`. The [art notes](art.md) identify the hand textures, supplied paintings and generated studies.
+The [Three.js notice](three.txt) is a verbatim copy of `node_modules/three/LICENSE`. The [art notes](art.md) describe the hand model, animation, supplied paintings and generated studies.
 
 ## Native application
 

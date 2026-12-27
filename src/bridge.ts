@@ -1,4 +1,5 @@
 import {initial,toneDefaults,validStudio,type Studio} from './model.ts'
+import {portNames} from './instruments.ts'
 
 type Snapshot = {data:string|null, revision:number, recovered?:boolean}
 interface Host {
@@ -7,6 +8,11 @@ interface Host {
 }
 const host=(window as Window & {__TAURI__?:Host}).__TAURI__
 export const desktop=!!host
+export async function pianoFullscreen(enabled:boolean){
+  if(host)return host.core.invoke<void>('piano_fullscreen',{enabled})
+  if(enabled)await document.documentElement.requestFullscreen()
+  else if(document.fullscreenElement)await document.exitFullscreen()
+}
 const key='felt-and-forte.studio.1'
 let revision=0
 let pending:string|undefined
@@ -19,11 +25,12 @@ export async function loadStudio(){
   const x=host?await host.core.invoke<Snapshot>('read_studio'):local()
   const state=x.data===null ? initial():JSON.parse(x.data)
   if (!validStudio(state)) throw Error('Unrecognized studio data')
-  // Earlier v1 snapshots predate the hammer and tone controls. Loading alone
+  // Earlier v1 snapshots predate saved keyboards and tone controls. Loading alone
   // must not write a new revision or touch the recovery snapshot.
   for (const profile of state.profiles) profile.hammers ??= false
   state.hammerNoise ??= toneDefaults.hammerNoise
   state.sustainResonance ??= toneDefaults.sustainResonance
+  state.instruments ??= []
   revision=x.revision
   return {state,recovered:x.recovered}
 }
@@ -61,25 +68,68 @@ export async function watchStudio(reset:()=>void,warn:()=>void){
   return ()=>{ for (const l of listeners)if(l.status==='fulfilled')l.value() }
 }
 
+export type Input = {name:string, raw:string, index:number, web?:MIDIInput}
+type PortsChanged = (lost?:string)=>void
 let browser: MIDIAccess|undefined, port:MIDIInput|undefined, unlisten:(()=>void)|undefined
-export async function ports(){
-  if(host) return host.core.invoke<string[]>('midi_ports')
-  if(!navigator.requestMIDIAccess) throw Error('MIDI unavailable')
-  browser??=await navigator.requestMIDIAccess()
-  return [...browser.inputs.values()].map(p=>p.name||'MIDI input')
+let changed:PortsChanged|undefined
+
+export async function watchInputs(update:PortsChanged) {
+  if(host) return host.event.listen<{disconnected:boolean,name:string|null}>('midi-ports-changed',
+    ({payload})=>update(payload.disconnected ? payload.name??'' : undefined))
+  changed=update
+  return ()=>{changed=undefined}
 }
-export async function connect(index:number,receive:(bytes:number[])=>void){
-  if(host) {
-    unlisten?.();unlisten=undefined
-    if(index>=0)unlisten=await host.event.listen<number[]>('midi',e=>receive(e.payload))
-    await host.core.invoke('midi_connect',{index})
-  }else{
-    if(port){port.onmidimessage=null;await port.close();port=undefined}
-    if(index>=0&&browser){
-      port=[...browser.inputs.values()][index]
-      if(!port)throw Error('Device not found')
-      port.onmidimessage=e=>{if(e.data)receive(Array.from(e.data))}
-      await port.open()
+
+export async function inputs(interactive:boolean):Promise<Input[]|undefined>{
+  let names:string[], devices:MIDIInput[]=[]
+  if(host) names=await host.core.invoke<string[]>('midi_ports')
+  else {
+    if(!navigator.requestMIDIAccess) throw Error('MIDI unavailable')
+    if(!browser){
+      // Only an explicit visit to MIDI controls may prompt for access.
+      if(!interactive && (await navigator.permissions.query({name:'midi' as PermissionName})).state!=='granted')return
+      browser=await navigator.requestMIDIAccess()
+      browser.onstatechange=e=>{
+        if(e.port?.type==='output')return
+        const lost=port && e.port===port && port.state==='disconnected'
+        changed?.(lost ? port?.name??'' : undefined)
+      }
     }
+    devices=[...browser.inputs.values()].filter(p=>p.state!=='disconnected')
+    names=devices.map(p=>p.name??'')
+  }
+  return portNames(names).map((name,index)=>({name,raw:names[index],index,web:devices[index]}))
+}
+
+export async function disconnect(){
+  unlisten?.()
+  unlisten=undefined
+  if(host) return host.core.invoke<void>('midi_connect',{index:-1})
+  if(port){
+    const old=port
+    port=undefined
+    old.onmidimessage=null
+    await old.close().catch(()=>{}) // A physically removed port may already be closed.
+  }
+}
+
+export async function connect(input:Input, receive:(bytes:number[])=>void){
+  if(host) {
+    const off=await host.event.listen<number[]>('midi',e=>receive(e.payload))
+    try {
+      await host.core.invoke('midi_connect',{index:input.index,expected:input.raw})
+      unlisten=off
+    } catch(error) {off();throw error}
+  }else{
+    const chosen=input.web
+    if(!chosen || !browser || ![...browser.inputs.values()].includes(chosen) ||
+       chosen.state==='disconnected')throw Error('Device not found')
+    await chosen.open()
+    if(![...browser.inputs.values()].includes(chosen)){
+      await chosen.close()
+      throw Error('Device disconnected')
+    }
+    port=chosen
+    chosen.onmidimessage=e=>{if(e.data)receive(Array.from(e.data))}
   }
 }

@@ -1,147 +1,120 @@
-import {DirectionalLight, DoubleSide, HemisphereLight, Mesh, MeshStandardMaterial, PlaneGeometry, ShaderMaterial,
-  OrthographicCamera, Scene, SRGBColorSpace, TextureLoader, WebGLRenderer} from 'three'
-import {HandSurface} from './anatomy.ts'
-import {BLACK_RISE, SLOPE, keyScale, padRadius} from './action.ts'
-import {BLACK_LENGTH,keyAt} from './keyboard.ts'
-import {HandMotion} from './motion.ts'
-import type {Pair,Tip} from './pose.ts'
+import { PerspectiveCamera, Scene, WebGLRenderer } from 'three'
+import { keyScale, MM, worldX } from './action.ts'
+import { keyAt, WHITE_LENGTH } from './keyboard.ts'
+import { LiveMotion, type HandFrame } from './motion.ts'
+import { createFigure } from './openpiano/figure.ts'
 
-export function createView(canvas:HTMLCanvasElement,skin:string,failed:()=>void){
-  const gl=canvas.getContext('webgl2',{alpha:true,antialias:true,powerPreference:'low-power'})
+export function createView(canvas:HTMLCanvasElement,skin:string,failed:()=>void) {
+  const gl=canvas.getContext('webgl2',{alpha:true,antialias:true,powerPreference:'high-performance',preserveDrawingBuffer:true})
   if(!gl)throw Error('3D graphics unavailable')
   const renderer=new WebGLRenderer({canvas,context:gl,alpha:true,antialias:true})
+  let shaderFailed=false
+  renderer.debug.onShaderError=()=>{shaderFailed=true}
   renderer.setClearColor(0,0)
-  const camera=new OrthographicCamera(0,29,0,-10,.1,80)
-  camera.position.set(0,36,36*SLOPE)
+  // OpenPiano's overhead eye position in millimetres. Shift the frustum
+  // to match the flat key faces, including an off-centre magnifier crop.
+  const eye=1260, near=10, plane=near/eye
+  const camera=new PerspectiveCamera(34.5,1,near,6000)
+  camera.position.set(0,eye,-10)
   camera.up.set(0,0,-1)
-  camera.lookAt(0,0,0)
-  const scene=new Scene()
-  const key=new DirectionalLight(0xfff1e7,1.69)
-  key.position.set(-4,7,-5)
-  const fill=new DirectionalLight(0xffe1cc,.58)
-  fill.position.set(4,2,1)
-  scene.add(key,fill,new HemisphereLight(0xfffaf7,0xf0d1cc,2.06))
-  const material=new MeshStandardMaterial({side:DoubleSide,roughness:.61,metalness:0})
-  const shapes=[true,false].map(left=>{
-    const surface=new HandSurface(left)
-    const mesh=new Mesh(surface,material)
-    mesh.frustumCulled=false
-    scene.add(mesh)
-    return surface
-  })
-  // Local shadows tighten beneath a loaded pad. They are drawn behind
-  // the skin so the keyboard buttons keep their full hit area.
-  const stamp=new PlaneGeometry()
-  const shadows=Array.from({length:10},()=>{
-    const material=new ShaderMaterial({
-      transparent:true,depthWrite:false,uniforms:{strength:{value:0}},
-      vertexShader:`
-        varying vec2 offset;
-        void main(){
-          offset=uv*2.0-1.0;
-          gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);
-        }`,
-      fragmentShader:`
-        varying vec2 offset;
-        uniform float strength;
-        void main(){
-          float amount=1.0-smoothstep(0.2,1.0,length(offset));
-          gl_FragColor=vec4(.08,.025,.02,amount*strength);
-        }`
-    })
-    const mesh=new Mesh(stamp,material)
-    mesh.rotation.x=-Math.PI/2
-    scene.add(mesh)
-    return mesh
-  })
-  function shade(index:number,tip:Tip){
-    const mesh=shadows[index]
-    const plane=tip.z<BLACK_LENGTH?BLACK_RISE:0
-    const clearance=Math.max(0,tip.y-padRadius[index%5]-plane)
-    const width=padRadius[index%5]*3.22+clearance*.74
-    mesh.position.set(tip.x+.045,-.6,tip.z-(tip.y-padRadius[index%5]+.6)*SLOPE+.035+clearance*.12)
-    mesh.scale.set(width,width*1.07,1)
-    mesh.material.uniforms.strength.value=(.36+.14*tip.pressure)/(1+clearance*4)
+  camera.lookAt(0,0,-10)
+  let left=-611,right=611,top=136,bottom=-120
+  function project(center:number){
+    camera.position.x=center
+    camera.projectionMatrix.makePerspective(
+      (left-center)*plane,(right-center)*plane,(top-10)*plane,(bottom-10)*plane,near,camera.far)
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
   }
+  const scene=new Scene()
+  let figure:Awaited<ReturnType<typeof createFigure>>|undefined
+  let target:HandFrame|undefined
+  let disposed=false,frame=0
+
   const moving=new Map<number,HTMLElement>()
   function releaseKey(button:HTMLElement){
     button.removeAttribute('data-dip')
     button.style.removeProperty('--key-scale')
   }
-  function depressKeys(hands:HandMotion[]){
+  function depressKeys(travel:ReadonlyMap<number,number>){
     for(const [pitch,button] of moving){
-      if(!button.isConnected||!hands.some(h=>h.travel.has(pitch))){
+      if(!button.isConnected||!travel.has(pitch)){
         releaseKey(button)
         moving.delete(pitch)
       }
     }
-    for(const hand of hands)for(const [pitch,pressure] of hand.travel){
+    for(const [pitch,depth] of travel){
       const button=moving.get(pitch)??canvas.parentElement?.querySelector<HTMLElement>('[data-midi="'+pitch+'"]')
       if(!button)continue
       if(!moving.has(pitch)){
         moving.set(pitch,button)
         button.setAttribute('data-dip','')
       }
-      const depth=Math.max(...hands.map(h=>h.travel.get(pitch)??pressure))
       button.style.setProperty('--key-scale',String(keyScale(keyAt(pitch).black,depth)))
     }
   }
-  let disposed=false, ready=false,frame=0,end=0
-  let motion:HandMotion[]|undefined
-  function draw(time:number){
+  function draw(now:number){
     frame=0
-    if(!ready||!motion||disposed)return
-    for(let i=0;i<2;i++){
-      const hand=motion[i].sample(time)
-      shapes[i].update(hand)
-      hand.digits.forEach((tip,j)=>shade(i*5+j,tip))
+    if(!figure||disposed||!target)return
+    const center=worldX(target.bounds.start+target.bounds.width/2)
+    if(center!==camera.position.x)project(center)
+    const motion=target.session.motion??=new LiveMotion()
+    const player=motion.sample(target,now)
+    figure.receiver.update(motion.travel)
+    depressKeys(motion.travel)
+    try {
+      figure.update(player,motion.time,renderer)
+      renderer.render(scene,camera)
+    }catch(error){
+      console.warn('The hand guide could not render.',error)
+      failed()
+      return
     }
-    depressKeys(motion)
-    renderer.render(scene,camera)
+    if(shaderFailed||renderer.getContext().isContextLost()){
+      failed()
+      return
+    }
+    canvas.dataset.engine='openpiano'
     canvas.dataset.rendered='true'
-    if(time<end)frame=requestAnimationFrame(draw)
+    if(motion.moving)schedule()
   }
   function schedule(){
-    if(!frame&&!disposed&&ready&&motion)frame=requestAnimationFrame(draw)
+    if(!frame&&!disposed&&figure&&target)frame=requestAnimationFrame(draw)
   }
-  const map=new TextureLoader().load('/art/'+skin+'.png',()=>{
-    if(disposed)return
-    map.colorSpace=SRGBColorSpace
-    map.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy())
-    material.map=map
-    material.needsUpdate=true
-    ready=true
+  createFigure(skin).then(model=>{
+    if(disposed){model.dispose();return}
+    figure=model
+    scene.add(model.scene, model.receiver.mesh)
     schedule()
-  },undefined,()=>{if(!disposed)failed()})
+  }).catch(()=>{if(!disposed)failed()})
   const lost=(e:Event)=>{e.preventDefault();if(!disposed)failed()}
   canvas.addEventListener('webglcontextlost',lost)
+  document.addEventListener('visibilitychange',schedule)
+  window.addEventListener('focus',schedule)
   return {
-    resize(start:number,span:number,depth:number){
-      camera.left=start;camera.right=start+span;camera.bottom=-depth/Math.hypot(1,SLOPE)
-      camera.updateProjectionMatrix()
+    resize(start:number,span:number,depth:number,back=0){
+      left=worldX(start)
+      right=worldX(start+span)
+      top=(back+WHITE_LENGTH)*MM
+      bottom=top-depth*MM
+      project(camera.position.x)
       const ratio=Math.min(window.devicePixelRatio*1.25,2)
       renderer.setSize(Math.max(1,Math.round(canvas.clientWidth*ratio)),Math.max(1,Math.round(canvas.clientHeight*ratio)),false)
       schedule()
     },
-    target(next:Pair,still:boolean,value:number,attacks?:ReadonlyMap<number,number>){
-      const now=performance.now()
-      motion??=next.map(hand=>new HandMotion(hand))
-      motion.forEach((hand,i)=>hand.target(next[i],now,value,attacks,still))
-      end=still?0:now+210
+    target(next:HandFrame){
+      target=next
       schedule()
     },
     dispose(){
       disposed=true
       canvas.removeEventListener('webglcontextlost',lost)
+      document.removeEventListener('visibilitychange',schedule)
+      window.removeEventListener('focus',schedule)
       cancelAnimationFrame(frame)
       for(const button of moving.values())releaseKey(button)
-      for(const s of shadows)s.material.dispose()
-      stamp.dispose()
-      for(const s of shapes)s.dispose()
-      material.dispose()
-      map.dispose()
+      figure?.dispose()
       renderer.dispose()
-      renderer.forceContextLoss()
+      if(!gl.isContextLost())renderer.forceContextLoss()
     }
   }
 }

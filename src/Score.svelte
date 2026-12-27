@@ -47,7 +47,7 @@
     </g>
 
     {#each score.measures as bar, i}
-      <text class="bar-number" x={bar.left + 0.1} y="1.5">{bar.number}</text>
+      <text class="bar-number" x={bar.left + 0.1} y="1.5">{bar.number}{bar.octave ? ' · ' + bar.octave : ''}</text>
       {#if bar.showClef}
         <text class="glyph" x={bar.left + 0.52} y={topLine + (bar.bass ? 1 : 3)}>
           {bar.bass ? "\ue062" : "\ue050"}
@@ -69,7 +69,7 @@
         {#each head.ledgers as line}
           <line x1={head.x - 1} x2={head.x + 1} y1={line} y2={line} stroke="#251920" stroke-width="0.14" />
         {/each}
-        {#if head.midi === 0}
+        {#if head.rest}
           <text class="glyph" x={head.x} y={center} text-anchor="middle" fill={ink}>{"\ue4e5"}</text>
         {:else}
           <text class="glyph" x={head.x} y={head.y} text-anchor="middle" fill={ink}>{notehead}</text>

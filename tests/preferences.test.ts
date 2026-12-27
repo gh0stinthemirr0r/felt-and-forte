@@ -10,16 +10,19 @@ test('new players and guest sessions begin with covered hammers',()=>{
   assert.equal(player('Mira').hammers,false)
 })
 
-test('older snapshots open without rewriting, then save player hammers and shared tone independently',async t=>{
+test('older snapshots open without rewriting, then save player display choices and shared tone independently',async t=>{
   const first = player('Mira')
   delete first.hammers
+  delete first.keyLabels
   first.pins.push('11')
   const second = player('Sam')
+  assert.equal(second.keyLabels,true)
   const studio = {...initial(),profiles:[first,second]}
   delete studio.hammerNoise
   delete studio.sustainResonance
   assert.equal(validStudio(studio),true)
   assert.equal(validStudio({...studio,profiles:[{...first,hammers:'on'}]}),false)
+  assert.equal(validStudio({...studio,profiles:[{...first,keyLabels:'off'}]}),false)
   assert.equal(validStudio({...studio,hammerNoise:-0.1}),false)
   assert.equal(validStudio({...studio,sustainResonance:1.1}),false)
   assert.equal(validStudio({...studio,hammerNoise:'0.2'}),false)
@@ -49,12 +52,13 @@ test('older snapshots open without rewriting, then save player hammers and share
   assert.equal(state.hammerNoise,0.24)
   assert.equal(state.sustainResonance,0.20)
   state.profiles[0].hammers = true
+  state.profiles[0].keyLabels = false
   state.hammerNoise = 0
   state.sustainResonance = 0.72
   await save(state,()=>{})
   assert.equal(revision,8)
   const reopened = await loadStudio()
-  assert.deepEqual(reopened.state.profiles,[{...first,hammers:true},second])
+  assert.deepEqual(reopened.state.profiles,[{...first,hammers:true,keyLabels:false},second])
   assert.equal(reopened.state.version,1)
   assert.equal(reopened.state.hammerNoise,0)
   assert.equal(reopened.state.sustainResonance,0.72)

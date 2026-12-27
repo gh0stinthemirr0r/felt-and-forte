@@ -1,5 +1,7 @@
 import {lessons, type Lesson} from './course.ts'
 import {toneDefaults} from './tone.ts'
+import {defaultPiano,isPianoId,type PianoId} from './pianos.ts'
+import {validInstruments,type Instrument} from './instruments.ts'
 export {toneDefaults}
 
 export type Route = 'course' | 'studio' | 'retry' | 'gala'
@@ -32,6 +34,7 @@ export interface Player {
   pins: string[]
   guide: Guide
   hammers?: boolean
+  keyLabels?: boolean
   goal: number
   quiet: boolean
   hints: boolean
@@ -40,14 +43,18 @@ export interface Player {
 export interface Studio {
   version: 1
   profiles: Player[]
+  instruments?: Instrument[]
+  piano?: PianoId
+  autoConnect?: boolean
+  midiInput?: string
   dark: boolean
   volume: number
   hammerNoise?: number
   sustainResonance?: number
   still: boolean
 }
-export const initial = (): Studio => ({version:1,profiles:[],dark:false,volume:0.62,...toneDefaults,still:false})
-export const player = (name:string):Player => ({id:crypto.randomUUID(),name,visits:[],course:'11',pins:[],guide:'deep',hammers:false,goal:3,quiet:false,hints:true,large:false})
+export const initial = (): Studio => ({version:1,profiles:[],dark:false,volume:0.62,...toneDefaults,still:false,piano:defaultPiano,autoConnect:true})
+export const player = (name:string):Player => ({id:crypto.randomUUID(),name,visits:[],course:'11',pins:[],guide:'deep',hammers:false,keyLabels:true,goal:3,quiet:false,hints:true,large:false})
 export function pitch(n:number) {
   return n ? ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][n%12]+(Math.floor(n/12)-1) : 'Rest'
 }
@@ -97,8 +104,13 @@ export function validStudio(data:unknown):data is Studio {
   const x=data as Studio
   const level=(n:number|undefined)=>n===undefined||(Number.isFinite(n)&&n>=0&&n<=1)
   return !!x && x.version===1 && Array.isArray(x.profiles) && Number.isFinite(x.volume) &&
+    (x.instruments===undefined || validInstruments(x.instruments)) &&
+    (x.piano===undefined || isPianoId(x.piano)) &&
+    (x.autoConnect===undefined || typeof x.autoConnect==='boolean') &&
+    (x.midiInput===undefined || typeof x.midiInput==='string') &&
     level(x.hammerNoise) && level(x.sustainResonance) &&
     x.profiles.every(p=>typeof p.id==='string'&&typeof p.name==='string'&&Array.isArray(p.visits)
       && (p.hammers===undefined||typeof p.hammers==='boolean')
+      && (p.keyLabels===undefined||typeof p.keyLabels==='boolean')
       && Array.isArray(p.pins)&&p.visits.every(v=>v.lesson?.bars?.length && v.start>=0 && v.end<=events(v.lesson).length && v.cursor>=v.start && v.cursor<=(v.complete?v.end:v.end-1)))
 }
