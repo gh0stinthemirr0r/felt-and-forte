@@ -88,10 +88,26 @@ try {
   await status("Connected to Desk keys")
   console.log("Plug-in, busy driver retry, key/pedal cleanup, second device and replug passed.")
 
+  // The status lasts 1.5 seconds. A software-rendered frame on Windows CI can
+  // outlast it, so observe visible changes in the dialog before pressing Test C.
+  await page.getByRole("dialog").evaluate(dialog=>{
+    window.testedPiano=null
+    const select=dialog.querySelector('select[aria-label="Piano sound"]')
+    const observer=new MutationObserver(()=>{
+      const message=dialog.querySelector('[role="status"]')
+      if(message?.textContent.trim()==="Playing middle C" && message.checkVisibility() && message.getClientRects().length){
+        window.testedPiano=select.value
+      }
+    })
+    observer.observe(dialog,{childList:true,subtree:true,characterData:true})
+    dialog.addEventListener("close",()=>observer.disconnect(),{once:true})
+  })
   for(const id of ["house","concert","felt","upright","electric"]){
     await voice.selectOption(id)
+    await page.evaluate(()=>{window.testedPiano=null})
     await click("Test C")
-    await status("Playing middle C")
+    await page.waitForFunction(expected=>window.testedPiano===expected,id,{timeout:30_000})
+    console.log("Test C passed for "+id)
   }
   await click("Disconnect input")
   await click("Scan again")
