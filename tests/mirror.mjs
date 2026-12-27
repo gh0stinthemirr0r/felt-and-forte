@@ -21,7 +21,15 @@ try {
   const board = page.locator(".keyslot:not(.detail) .overhead")
   const close = page.locator(".keyslot.detail .overhead")
   const key = (view, n) => view.locator('[data-midi="' + n + '"]')
-  const current = note => page.getByRole("img", { name: new RegExp("Current, " + note + " ") }).waitFor()
+  const current = async note => {
+    try {
+      await page.getByRole("img", { name: new RegExp("Current, " + note + " ") }).waitFor()
+    } catch (error) {
+      console.error("Expected", note, "in", await page.locator(".score svg").getAttribute("aria-label"))
+      console.error("Range", await page.locator(".range-report").allTextContents(), "Page errors", problems)
+      throw error
+    }
+  }
   const range = async (low, high) => {
     await click("Meet your piano")
     await select("Lowest note", low)
@@ -112,17 +120,28 @@ try {
   await page.keyboard.press("s")
   await page.getByText(/is outside 12 keys/).waitFor()
   await current("D3")
+  // A full demo can finish while a software renderer is still drawing a few
+  // frames. Keep it on the opening note until we have actually stopped it.
+  const time = Date.now()
+  await page.clock.install({ time: new Date(time) })
+  await page.clock.pauseAt(new Date(time + 1000))
   await click("Hear it")
+  await page.clock.runFor(100)
   await board.locator('[data-midi="48"].demo').waitFor()
   assert.equal(await board.locator("[data-feedback]").count(), 0)
   await click("Stop")
+  await button("Hear it").waitFor()
+  await board.locator(".demo").waitFor({ state: "detached" })
   await current("D3")
+  await page.clock.resume()
   await page.keyboard.press("x")
   await current("E3")
   await range(60, 61)
   assert.ok(await button("Hear it").isDisabled())
   assert.ok(await button("Keep time").isDisabled())
+  await current("E4")
   await click("Use virtual 88 for this take")
+  await page.getByText("Virtual 88 · Original score", { exact: true }).waitFor()
   await current("E4")
   assert.equal(await board.locator("[data-midi]").count(), 88)
   await click("Home")
